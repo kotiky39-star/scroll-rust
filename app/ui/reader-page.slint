@@ -1,0 +1,118 @@
+// A single decoded page is reused for every zoom level. Chrome is a sibling so
+// it remains upright and accessible even while the actual page is enlarged.
+export component ReaderPage inherits Rectangle {
+    in property <image> page-image;
+    in property <int> page-index;
+    in property <string> page-key;
+    in property <int> reset-token;
+    in property <bool> right-to-left;
+    out property <float> zoom: 1;
+    out property <length> pan-x: Math.max(-root.max-x, Math.min(root.max-x, root.raw-x));
+    out property <length> pan-y: Math.max(-root.max-y, Math.min(root.max-y, root.raw-y));
+    callback zoom-changed(float);
+    callback next-page(); callback previous-page(); callback toggle-chrome();
+    private property <bool> ready: page-image.width > 0 && page-image.height > 0;
+    private property <length> fit-w: Math.min(root.width, root.height * page-image.width / Math.max(1, page-image.height));
+    private property <length> fit-h: Math.min(root.height, root.width * page-image.height / Math.max(1, page-image.width));
+    private property <length> max-x: Math.max(0px, (fit-w * zoom - root.width) / 2);
+    private property <length> max-y: Math.max(0px, (fit-h * zoom - root.height) / 2);
+    private property <length> raw-x; private property <length> raw-y;
+    private property <float> base-scale: 1;
+    private property <length> base-x; private property <length> base-y;
+    private property <length> origin-x; private property <length> origin-y;
+    private property <length> tap-x; private property <length> tap-y;
+    private property <bool> dragging; private property <bool> moved-away;
+    private property <bool> long-press; private property <bool> pending-tap;
+    clip: true; background: #000;
+
+    function cancel-tap() { tap-timer.stop(); root.pending-tap = false; }
+    function reset-page() {
+        root.cancel-tap(); hold-timer.stop(); root.dragging = false;
+        root.zoom = 1; root.raw-x = 0px; root.raw-y = 0px;
+    }
+    changed page-index => { root.reset-page(); }
+    changed ready => { if !root.ready { root.reset-page(); } }
+    changed page-key => { root.reset-page(); }
+    changed reset-token => { root.reset-page(); }
+    changed zoom => { root.zoom-changed(root.zoom); }
+    function set-pose(s: float, x: length, y: length) {
+        root.zoom = Math.max(1, Math.min(4, s));
+        root.raw-x = Math.max(-root.max-x, Math.min(root.max-x, x));
+        root.raw-y = Math.max(-root.max-y, Math.min(root.max-y, y));
+    }
+    // Keep the content coordinate under the fingers invariant as distance changes.
+    function capture(x: length, y: length) {
+        root.base-scale = root.zoom; root.base-x = root.pan-x; root.base-y = root.pan-y;
+        root.origin-x = x; root.origin-y = y;
+    }
+    function pinch-to(scale-factor: float, cx: length, cy: length) {
+        let z = Math.max(1, Math.min(4, root.base-scale * scale-factor));
+        let ratio = z / root.base-scale;
+        root.set-pose(z, cx - root.width / 2 - (root.origin-x - root.width / 2 - root.base-x) * ratio,
+                         cy - root.height / 2 - (root.origin-y - root.height / 2 - root.base-y) * ratio);
+    }
+    function single(x: length) {
+        if root.zoom > 1 { root.toggle-chrome(); }
+        else if x < root.width * 0.32 { if root.right-to-left {root.next-page();} else {root.previous-page();} }
+        else if x > root.width * 0.68 { if root.right-to-left {root.previous-page();} else {root.next-page();} }
+        else { root.toggle-chrome(); }
+    }
+    function tap(x: length, y: length) {
+        if root.pending-tap && Math.abs(x - root.tap-x) <= 32px && Math.abs(y - root.tap-y) <= 32px {
+            root.cancel-tap();
+            if root.zoom > 1 { root.set-pose(1, 0px, 0px); }
+            else {root.capture(x, y); root.pinch-to(2.2, x, y);}
+        } else {
+            // Distant successive taps are separate gestures, never a double tap.
+            if root.pending-tap {root.single(root.tap-x);}
+            root.tap-x = x; root.tap-y = y; root.pending-tap = true; tap-timer.start(); tap-timer.restart();
+        }
+    }
+    tap-timer := Timer { interval: 300ms; running: false;
+        triggered => { self.stop(); if root.pending-tap { root.pending-tap = false; root.single(root.tap-x); } } }
+    hold-timer := Timer { interval: 600ms; running: false;
+        triggered => { self.stop(); root.long-press = true; } }
+    Image {
+        x: (parent.width - self.width) / 2 + root.pan-x;
+        y: (parent.height - self.height) / 2 + root.pan-y;
+        width: root.fit-w * root.zoom; height: root.fit-h * root.zoom;
+        source: root.page-image; image-fit: contain;
+    }
+    ScaleRotateGestureHandler {
+        enabled: root.ready;
+        width: 100%; height: 100%;
+        started => { root.cancel-tap(); hold-timer.stop(); root.dragging = false; root.capture(self.center.x, self.center.y); }
+        updated => {root.pinch-to(self.scale, self.center.x, self.center.y);}
+        ended => {root.dragging = false;}
+        cancelled => {root.dragging = false; root.cancel-tap();}
+        touch := TouchArea {
+            enabled: root.ready;
+            width: 100%; height: 100%;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.cancel {
+                    root.dragging = false; root.cancel-tap(); hold-timer.stop();
+                } else if e.button == PointerEventButton.left {
+                    if e.kind == PointerEventKind.down {
+                        root.dragging = true; root.moved-away = false; root.long-press = false;
+                        root.capture(self.mouse-x, self.mouse-y); hold-timer.start(); hold-timer.restart();
+                    } else if e.kind == PointerEventKind.up && root.dragging {
+                        root.dragging = false; hold-timer.stop();
+                        let dx = self.mouse-x - root.origin-x; let dy = self.mouse-y - root.origin-y;
+                        if root.zoom == 1 && !root.long-press && Math.abs(dx) > 56px && Math.abs(dx) > 1.5 * Math.abs(dy) {
+                            root.cancel-tap(); if (dx > 0px) == root.right-to-left { root.next-page(); } else { root.previous-page(); }
+                        } else if !root.long-press && !root.moved-away && Math.abs(dx) <= 12px && Math.abs(dy) <= 12px {
+                            root.tap(self.mouse-x, self.mouse-y);
+                        }
+                    }
+                }
+            }
+            moved => {
+                if root.dragging {
+                    let dx = self.mouse-x - root.origin-x; let dy = self.mouse-y - root.origin-y;
+                    if Math.abs(dx) + Math.abs(dy) > (root.zoom > 1 ? 4px : 12px) { root.moved-away = true; root.cancel-tap(); }
+                    if root.zoom > 1 { root.set-pose(root.zoom, root.base-x + dx, root.base-y + dy); }
+                }
+            }
+        }
+    }
+}

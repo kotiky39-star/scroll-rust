@@ -9,7 +9,13 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static STATE_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SAVE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn state_read_only() -> bool {
+    STATE_GUARD.load(std::sync::atomic::Ordering::Acquire)
+}
 
+#[cfg(any(test, target_os = "android"))]
 pub fn set_data_dir(dir: PathBuf) {
     let _ = DATA_DIR.set(dir);
 }
@@ -37,6 +43,8 @@ pub struct Progress {
     pub chapter_id: String,
     pub chapter_number: String,
     pub page: i32,
+    #[serde(default)]
+    pub within_page: f32,
     pub pages: i32,
     pub updated_at: i64,
 }
@@ -48,27 +56,97 @@ pub struct DownloadInfo {
     pub chapter_number: String,
     pub pages: i32,
     pub bytes: i64,
+    #[serde(default)]
+    pub manga: Option<Manga>,
+    #[serde(default)]
+    pub chapter: Option<Chapter>,
     pub dir: String, // имя папки внутри downloads/
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Shelf {
+    #[default]
+    Reading,
+    Planned,
+    Favorite,
+    Done,
+}
+impl Shelf {
+    pub fn from_index(index: i32) -> Option<Self> {
+        [Self::Reading, Self::Planned, Self::Favorite, Self::Done]
+            .get(index as usize)
+            .copied()
+    }
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Mark {
+    pub manga: Manga,
+    pub chapter: Chapter,
+    pub page: i32,
+    pub within_page: f32,
+    pub created_at: i64,
+    #[serde(default)]
+    pub text: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
     pub library: Vec<Manga>,
     pub progress: HashMap<String, Progress>, // manga_id -> прогресс
     pub read_chapters: HashSet<String>,      // chapter_id
+    #[serde(default)]
+    pub imports: HashMap<String, DownloadInfo>,
     pub downloads: HashMap<String, DownloadInfo>, // chapter_id -> скачанное
+    #[serde(default)]
+    pub shelves: HashMap<String, Shelf>,
+    #[serde(default)]
+    pub library_updated: HashMap<String, i64>,
+    #[serde(default)]
+    pub right_to_left: bool,
+    #[serde(default)]
+    pub incognito: bool,
+    #[serde(default)]
+    pub theme_index: u8,
+    #[serde(default)]
+    pub reading_millis: u64,
+    #[serde(default)]
+    pub dim_level: u8,
+    #[serde(default = "default_scroll_speed")]
+    pub scroll_speed: u16,
+    #[serde(default)]
+    pub bookmarks: Vec<Mark>,
+    #[serde(default)]
+    pub notes: HashMap<String, Mark>,
     pub source: String,
     pub reader_mode: String, // paged | strip
     pub auto_next: bool,
+}
+
+fn default_scroll_speed() -> u16 {
+    60
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
             library: Vec::new(),
+            shelves: HashMap::new(),
+            library_updated: HashMap::new(),
+            right_to_left: false,
+            incognito: false,
+            theme_index: 0,
+            reading_millis: 0,
+            dim_level: 0,
+            scroll_speed: default_scroll_speed(),
+            bookmarks: Vec::new(),
+            notes: HashMap::new(),
             progress: HashMap::new(),
             read_chapters: HashSet::new(),
             downloads: HashMap::new(),
+            imports: HashMap::new(),
             source: "senkuro".into(),
             reader_mode: "paged".into(),
             auto_next: true,
@@ -78,23 +156,66 @@ impl Default for State {
 
 impl State {
     pub fn load() -> State {
-        let path = data_dir().join("state.json");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => State::default(),
+        match std::fs::read(data_dir().join("state.json")) {
+            Ok(raw) => match serde_json::from_slice(&raw) {
+                Ok(state) => state,
+                Err(_) => {
+                    // A broken/newer state must not be silently replaced by defaults.
+                    STATE_GUARD.store(true, std::sync::atomic::Ordering::Release);
+                    State::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(_) => {
+                STATE_GUARD.store(true, std::sync::atomic::Ordering::Release);
+                State::default()
+            }
         }
     }
 
-    pub fn save(&self) {
-        let dir = data_dir();
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
+    pub fn save_checked(&self) -> Result<(), String> {
+        use std::{fs, io::Write};
+        if state_read_only() {
+            return Err(
+                "Исходный state.json не прочитан; запись заблокирована, чтобы не потерять данные."
+                    .into(),
+            );
         }
-        if let Ok(text) = serde_json::to_string(self) {
-            let tmp = dir.join("state.json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, dir.join("state.json"));
+        let dir = data_dir();
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!(
+            ".state-{}-{}-{}.tmp",
+            std::process::id(),
+            now_ms(),
+            SAVE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let result = (|| {
+            serde_json::to_writer(&mut file, self).map_err(|e| e.to_string())?;
+            file.flush()
+                .and_then(|_| file.sync_all())
+                .map_err(|e| e.to_string())?;
+            drop(file);
+            fs::rename(&tmp, dir.join("state.json")).map_err(|e| e.to_string())?;
+            if let Ok(folder) = fs::File::open(&dir) {
+                folder.sync_all().map_err(|e| {
+                    format!("Данные заменены, но синхронизация каталога не подтверждена: {e}")
+                })?;
             }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+    pub fn save(&self) {
+        if let Err(e) = self.save_checked() {
+            eprintln!("Не удалось сохранить состояние: {e}");
         }
     }
 
@@ -105,14 +226,67 @@ impl State {
     pub fn toggle_library(&mut self, manga: &Manga) -> bool {
         if self.in_library(&manga.id) {
             self.library.retain(|m| m.id != manga.id);
+            self.shelves.remove(&manga.id);
+            self.library_updated.remove(&manga.id);
             false
         } else {
             self.library.insert(0, manga.clone());
+            self.library_updated.insert(manga.id.clone(), now_ms());
             true
         }
     }
 
-    pub fn set_progress(&mut self, manga: &Manga, chapter: &Chapter, page: i32, pages: i32) {
+    pub fn shelf(&self, id: &str) -> Shelf {
+        self.shelves.get(id).copied().unwrap_or_default()
+    }
+    pub fn set_shelf(&mut self, id: &str, shelf: Shelf) {
+        if self.in_library(id) {
+            self.shelves.insert(id.to_owned(), shelf);
+            self.library_updated.insert(id.to_owned(), now_ms());
+        }
+    }
+    pub fn library_view(&self, shelf: Option<Shelf>, order: i32) -> Vec<Manga> {
+        let mut items: Vec<_> = self
+            .library
+            .iter()
+            .filter(|m| shelf.is_none_or(|s| self.shelf(&m.id) == s))
+            .cloned()
+            .collect();
+        match order {
+            1 => items.sort_by_cached_key(|m| m.title.to_lowercase()),
+            2 => {
+                let fraction = |id: &str| {
+                    self.progress
+                        .get(id)
+                        .filter(|p| p.pages > 0)
+                        .map_or(-1., |p| p.page.max(0) as f64 / p.pages as f64)
+                };
+                items.sort_by(|a, b| fraction(&b.id).total_cmp(&fraction(&a.id)));
+            }
+            _ => items.sort_by_key(|m| {
+                std::cmp::Reverse(
+                    self.library_updated
+                        .get(&m.id)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(self.progress.get(&m.id).map_or(0, |p| p.updated_at)),
+                )
+            }),
+        }
+        items
+    }
+
+    pub fn set_progress(
+        &mut self,
+        manga: &Manga,
+        chapter: &Chapter,
+        page: i32,
+        within_page: f32,
+        pages: i32,
+    ) {
+        if self.incognito {
+            return;
+        }
         self.progress.insert(
             manga.id.clone(),
             Progress {
@@ -120,10 +294,83 @@ impl State {
                 chapter_id: chapter.id.clone(),
                 chapter_number: chapter.number.clone(),
                 page,
+                within_page,
                 pages,
                 updated_at: now_ms(),
             },
         );
+    }
+
+    pub fn toggle_mark(&mut self, mark: Mark) -> bool {
+        if let Some(i) = self.bookmarks.iter().position(|m| {
+            m.manga.id == mark.manga.id && m.chapter.id == mark.chapter.id && m.page == mark.page
+        }) {
+            self.bookmarks.remove(i);
+            false
+        } else {
+            self.bookmarks.insert(0, mark);
+            true
+        }
+    }
+    pub fn set_note(&mut self, mark: Mark) {
+        if mark.text.trim().is_empty() {
+            self.notes.remove(&mark.chapter.id);
+        } else {
+            self.notes.insert(mark.chapter.id.clone(), mark);
+        }
+    }
+
+    pub fn offline_titles(&self) -> Vec<Manga> {
+        let mut titles = std::collections::BTreeMap::new();
+        for info in self.downloads.values().chain(self.imports.values()) {
+            if titles.contains_key(&info.manga_id) {
+                continue;
+            }
+            let manga = info
+                .manga
+                .clone()
+                .or_else(|| self.library.iter().find(|m| m.id == info.manga_id).cloned())
+                .or_else(|| self.progress.get(&info.manga_id).map(|p| p.manga.clone()))
+                .unwrap_or_else(|| {
+                    let source = if info.manga_id.starts_with("lib:") {
+                        "mangalib"
+                    } else if info.manga_id.starts_with("senkuro:") {
+                        "senkuro"
+                    } else {
+                        "mangadex"
+                    };
+                    Manga {
+                        id: info.manga_id.clone(),
+                        title: info.manga_title.clone(),
+                        source: source.into(),
+                        ..Manga::default()
+                    }
+                });
+            titles.insert(info.manga_id.clone(), manga);
+        }
+        let mut out: Vec<_> = titles.into_values().collect();
+        out.sort_by_key(|m| m.title.to_lowercase());
+        out
+    }
+
+    pub fn offline_chapters(&self, manga: &Manga) -> Vec<Chapter> {
+        let mut out: Vec<_> = self
+            .downloads
+            .iter()
+            .chain(self.imports.iter())
+            .filter(|(_, d)| d.manga_id == manga.id)
+            .map(|(id, d)| {
+                d.chapter.clone().unwrap_or_else(|| Chapter {
+                    id: id.clone(),
+                    source: manga.source.clone(),
+                    number: d.chapter_number.clone(),
+                    pages: i64::from(d.pages),
+                    ..Chapter::default()
+                })
+            })
+            .collect();
+        out.sort_by(crate::api::chapter_sort);
+        out
     }
 
     pub fn downloads_dir(&self) -> PathBuf {
@@ -158,21 +405,36 @@ pub fn chapter_dir_name(chapter_id: &str) -> String {
 
 /// Пути локальных страниц скачанной главы, если папка цела.
 pub fn local_pages(state: &State, chapter_id: &str) -> Option<Vec<PathBuf>> {
-    let info = state.downloads.get(chapter_id)?;
-    let dir = state.downloads_dir().join(&info.dir);
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .map(|x| x == "img")
-                .unwrap_or(false)
-        })
-        .collect();
-    files.sort();
-    if files.is_empty() || files.len() as i32 != info.pages {
-        None
+    let (info, dir, first) = if let Some(info) = state.imports.get(chapter_id) {
+        let id = chapter_id.strip_prefix("local:")?;
+        if id != info.dir
+            || !id.starts_with("imp-")
+            || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return None;
+        }
+        (info, data_dir().join("imports").join(id), 1)
     } else {
-        Some(files)
+        let info = state.downloads.get(chapter_id)?;
+        if info.dir != chapter_dir_name(chapter_id) {
+            return None;
+        }
+        (info, state.downloads_dir().join(&info.dir), 0)
+    };
+    if !(1..=10000).contains(&info.pages) {
+        return None;
     }
+    if !dir.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let mut pages = Vec::with_capacity(info.pages as usize);
+    for i in first..first + info.pages {
+        let path = dir.join(format!("{i:04}.img"));
+        let metadata = path.symlink_metadata().ok()?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 40 * 1024 * 1024 {
+            return None;
+        }
+        pages.push(path);
+    }
+    Some(pages)
 }

@@ -1,4 +1,30 @@
+import { ReaderInput } from "reader-input.slint";
+import { ReaderPage } from "reader-page.slint";
 import { ScrollView } from "std-widgets.slint";
+
+global InkTheme {
+    in-out property <int> choice: 0;
+    out property <color> canvas: self.choice == 2 ? #fafafa : self.choice == 1 ? #323438 : #0a0a0a;
+    out property <color> row: self.choice == 2 ? #f4f4f4 : self.choice == 1 ? #3e4044 : #141414;
+    out property <color> card: self.choice == 2 ? #f2f2f2 : self.choice == 1 ? #404246 : #151515;
+    out property <color> field: self.choice == 2 ? #eeeeee : self.choice == 1 ? #434549 : #161616;
+    out property <color> bar: self.choice == 2 ? #e8e8e8 : self.choice == 1 ? #47494c : #1b1b1b;
+    out property <color> block: self.choice == 2 ? #e6e6e6 : self.choice == 1 ? #494b4e : #1c1c1c;
+    out property <color> control: self.choice == 2 ? #dedede : self.choice == 1 ? #4b4d51 : #1f1f1f;
+    out property <color> editor: self.choice == 2 ? #e2e2e2 : self.choice == 1 ? #4e5053 : #222222;
+    out property <color> faint: self.choice == 2 ? #d3d3d3 : self.choice == 1 ? #585a5e : #2c2c2c;
+    out property <color> border: self.choice == 2 ? #c8c8c8 : self.choice == 1 ? #5e6064 : #333333;
+    out property <color> outline: self.choice == 2 ? #bfbfbf : self.choice == 1 ? #686a6e : #3a3a3a;
+    out property <color> dots: self.choice == 2 ? #909090 : self.choice == 1 ? #7e8083 : #555555;
+    out property <color> quiet: self.choice == 2 ? #686868 : self.choice == 1 ? #a5a7a9 : #777777;
+    out property <color> muted: self.choice == 2 ? #505050 : self.choice == 1 ? #c0c2c4 : #9a9a9a;
+    out property <color> hint: self.choice == 2 ? #555555 : self.choice == 1 ? #c5c6c8 : #aaaaaa;
+    out property <color> secondary: self.choice == 2 ? #444444 : self.choice == 1 ? #d4d5d6 : #bdbdbd;
+    out property <color> caption: self.choice == 2 ? #353535 : self.choice == 1 ? #dedfe1 : #cccccc;
+    out property <color> copy: self.choice == 2 ? #272727 : self.choice == 1 ? #e4e6e8 : #d8d8d8;
+    out property <color> ink: self.choice == 2 ? #111111 : self.choice == 1 ? #f7f7f7 : #f2f2f2;
+    out property <color> overlay: self.choice == 2 ? #fafafaf2 : self.choice == 1 ? #323438f2 : #0a0a0ae6;
+}
 
 export struct MangaItem {
     title: string,
@@ -24,7 +50,7 @@ component Dots inherits HorizontalLayout {
     spacing: 7px;
     for i in 26: Rectangle {
         width: 3px; height: 3px; border-radius: 2px;
-        background: #3a3a3a;
+        background: InkTheme.outline;
         y: 4px;
     }
 }
@@ -35,12 +61,12 @@ component Chip inherits Rectangle {
     callback clicked;
     height: 36px;
     border-radius: 18px;
-    background: active ? #f2f2f2 : #161616;
+    background: active ? InkTheme.ink : InkTheme.field;
     border-width: 1px;
-    border-color: active ? #f2f2f2 : #3a3a3a;
+    border-color: active ? InkTheme.ink : InkTheme.outline;
     Text {
         text: label; font-size: 13px; font-weight: 700;
-        color: active ? #0a0a0a : #bdbdbd;
+        color: active ? InkTheme.canvas : InkTheme.secondary;
         horizontal-alignment: center; vertical-alignment: center;
     }
     TouchArea { clicked => { root.clicked(); } }
@@ -55,8 +81,8 @@ component MangaCard inherits Rectangle {
         Rectangle {
             height: 168px;
             border-radius: 8px;
-            background: #1c1c1c;
-            border-width: 1px; border-color: #333333;
+            background: InkTheme.block;
+            border-width: 1px; border-color: InkTheme.border;
             clip: true;
             if item.has-cover: Image {
                 source: item.cover;
@@ -67,7 +93,7 @@ component MangaCard inherits Rectangle {
                 alignment: center;
                 spacing: 6px;
                 Text {
-                    text: "ТУШЬ"; color: #555555; font-size: 15px;
+                    text: "ТУШЬ"; color: InkTheme.dots; font-size: 15px;
                     font-weight: 800; letter-spacing: 3px;
                     horizontal-alignment: center;
                 }
@@ -78,11 +104,11 @@ component MangaCard inherits Rectangle {
             }
         }
         Text {
-            text: item.title; color: #f2f2f2; font-size: 13px;
+            text: item.title; color: InkTheme.ink; font-size: 13px;
             font-weight: 700; overflow: elide;
         }
         Text {
-            text: item.meta; color: #9a9a9a; font-size: 11px; overflow: elide;
+            text: item.meta; color: InkTheme.muted; font-size: 11px; overflow: elide;
         }
     }
     TouchArea { clicked => { root.clicked(); } }
@@ -94,12 +120,12 @@ component Btn inherits Rectangle {
     callback clicked;
     height: 46px;
     border-radius: 14px;
-    background: primary ? #f2f2f2 : #1b1b1b;
+    background: primary ? InkTheme.ink : InkTheme.bar;
     border-width: 1px;
-    border-color: primary ? #f2f2f2 : #3a3a3a;
+    border-color: primary ? InkTheme.ink : InkTheme.outline;
     Text {
         text: label; font-size: 14px; font-weight: 700;
-        color: primary ? #0a0a0a : #f2f2f2;
+        color: primary ? InkTheme.canvas : InkTheme.ink;
         horizontal-alignment: center; vertical-alignment: center;
     }
     TouchArea { clicked => { root.clicked(); } }
@@ -107,7 +133,7 @@ component Btn inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Тушь";
-    background: #0a0a0a;
+    background: InkTheme.canvas;
 
     in-out property <int> screen: 0; // 0 главная 1 каталог 2 библиотека 3 ещё 4 карточка 5 читалка
     in property <[MangaItem]> home-items;
@@ -119,6 +145,48 @@ export component AppWindow inherits Window {
     in property <string> home-status;
     in property <string> catalog-status;
     in property <string> library-status;
+    in property <bool> android-ui;
+    in property <string> import-status;
+    in property <string> backup-summary;
+    in property <string> export-summary;
+    in property <string> export-status;
+    in-out property <string> export-folder;
+    callback prepare-export();
+    callback export-decision(bool);
+    callback backup-decision(bool);
+    in-out property <string> import-file;
+    callback import-path(string);
+    in property <bool> library-offline;
+    in property <int> shelf-filter;
+    in property <int> library-order;
+    in property <int> detail-shelf;
+    in property <bool> right-to-left;
+    in-out property <int> theme-index <=> InkTheme.choice;
+    callback change-theme();
+    in property <bool> incognito;
+    in property <int> dim-level;
+    in property <int> scroll-speed;
+    in property <bool> auto-scroll;
+    in property <string> sleep-label: "Сон: выкл";
+    callback change-reader-dim();
+    callback auto-scroll-toggle();
+    callback speed-cycle();
+    callback sleep-timer(int);
+    in-out property <bool> reader-tools;
+    in-out property <string> note-text;
+    in property <string> marks-title;
+    in property <[string]> marks-list;
+    callback toggle-incognito();
+    callback save-bookmark();
+    callback save-chapter-note();
+    callback show-marks(bool);
+    callback show-history();
+    callback open-mark(int);
+    callback library-shelf-filter(int);
+    callback library-sort(int);
+    callback move-shelf(int);
+    callback toggle-direction();
+    callback library-offline-filter(bool);
     in-out property <int> catalog-source: 0; // 0 Senkuro 1 MangaDex 2 MangaLib
     in-out property <string> catalog-query: "";
     in property <bool> catalog-loading: false;
@@ -135,6 +203,12 @@ export component AppWindow inherits Window {
     in property <bool> detail-loading: false;
 
     in property <string> reader-title;
+    in property <string> reader-page-key;
+    in property <image> empty-page-image;
+    out property <float> reader-zoom: 1;
+    private property <int> reader-zoom-reset: 0;
+    changed screen => { root.reader-zoom=1; root.reader-zoom-reset+=1; }
+    changed reader-mode => { root.reader-zoom=1; root.reader-zoom-reset+=1; }
     in property <string> reader-sub;
     in property <string> reader-status;
     in-out property <int> reader-mode: 0; // 0 постранично 1 лента
@@ -144,6 +218,7 @@ export component AppWindow inherits Window {
     in-out property <length> reader-scroll-y: 0px;
     in-out property <length> reader-viewport-h: 0px;
     in-out property <length> reader-visible-h: 0px;
+    out property <length> reader-strip-width: self.width;
 
     in property <string> more-stats;
     in property <bool> auto-next: true;
@@ -167,8 +242,39 @@ export component AppWindow inherits Window {
     callback reader-prev-chapter();
     callback reader-download();
     callback clear-downloads();
+    callback cancel-downloads();
+    callback batch-download(bool);
+    in property <int> queued-count;
+    in property <bool> remote-title;
+    in property <string> download-summary;
+    in-out property <bool> confirm-batch;
+    in-out property <bool> confirm-clear;
     callback toggle-auto-next();
 
+    forward-focus: inputs;
+    inputs := ReaderInput {
+        width: 100%;height:100%;
+        screen: root.screen;
+        tools-open:root.reader-tools;
+        editing:root.screen==5 && root.reader-tools;
+        strip:root.reader-mode==1;
+        rtl:root.right-to-left;
+        back-request => {
+            if root.screen==5 {
+                if root.reader-tools {root.reader-tools=false;}
+                else if root.reader-mode==0 && root.reader-zoom>1 { root.reader-zoom=1; root.reader-zoom-reset+=1; }
+                else {root.reader-back();}
+            } else if root.screen==4 { root.detail-back(); }
+            else if root.screen==6 {root.nav(3);}
+            else if root.screen==7 {root.backup-decision(false);}
+            else if root.screen==8 {root.export-decision(false);}
+        }
+        next-page => { root.reader-next-page(); }
+        previous-page => { root.reader-prev-page(); }
+        scroll-step(forward) => {
+            let distance=max(40px,root.reader-visible-h*0.85);
+            root.reader-scroll-y = max(min(0px,root.reader-visible-h - root.reader-viewport-h),min(0px,root.reader-scroll-y+(forward ? -distance : distance)));
+        }
     VerticalLayout {
         padding: root.screen == 5 ? 0px : 16px;
         spacing: 12px;
@@ -180,20 +286,20 @@ export component AppWindow inherits Window {
                 spacing: 10px;
                 Rectangle {
                     width: 38px; height: 38px; border-radius: 10px;
-                    background: #f2f2f2;
+                    background: InkTheme.ink;
                     Text {
-                        text: "Т"; color: #0a0a0a; font-size: 20px;
+                        text: "Т"; color: InkTheme.canvas; font-size: 20px;
                         font-weight: 800;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
                 }
                 Text {
-                    text: "Тушь"; color: #f2f2f2; font-size: 22px;
+                    text: "Тушь"; color: InkTheme.ink; font-size: 22px;
                     font-weight: 800; vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: "Rust · 0.1"; color: #9a9a9a; font-size: 12px;
+                    text: "Rust · 0.1"; color: InkTheme.muted; font-size: 12px;
                     vertical-alignment: center;
                 }
             }
@@ -207,12 +313,12 @@ export component AppWindow inherits Window {
                 spacing: 12px;
                 Text {
                     text: "Манга офлайн и онлайн";
-                    color: #f2f2f2; font-size: 24px; font-weight: 800;
+                    color: InkTheme.ink; font-size: 24px; font-weight: 800;
                     wrap: word-wrap;
                 }
                 Text {
                     text: "Senkuro · MangaDex · MangaLib. Скачанные главы читаются без сети.";
-                    color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                    color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                 }
                 Btn {
                     label: "Читать «Свинарник» в Senkuro";
@@ -221,11 +327,11 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     text: "ПРОДОЛЖИТЬ";
-                    color: #bdbdbd; font-size: 11px; letter-spacing: 2px;
+                    color: InkTheme.secondary; font-size: 11px; letter-spacing: 2px;
                 }
                 if root.home-items.length == 0: Text {
                     text: root.home-status;
-                    color: #9a9a9a; font-size: 14px; wrap: word-wrap;
+                    color: InkTheme.muted; font-size: 14px; wrap: word-wrap;
                 }
                 GridLayout {
                     spacing: 10px;
@@ -245,7 +351,7 @@ export component AppWindow inherits Window {
         if root.screen == 1: VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Каталог"; color: #f2f2f2; font-size: 26px;
+                text: "Каталог"; color: InkTheme.ink; font-size: 26px;
                 font-weight: 800;
             }
             HorizontalLayout {
@@ -271,18 +377,18 @@ export component AppWindow inherits Window {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 46px; border-radius: 14px;
-                    background: #161616;
-                    border-width: 1px; border-color: #3a3a3a;
+                    background: InkTheme.field;
+                    border-width: 1px; border-color: InkTheme.outline;
                     if root.catalog-query == "": Text {
                         text: root.catalog-source == 0
                             ? "Поиск по-английски, напр. berserk"
                             : "Название манги";
-                        color: #777777; font-size: 14px;
+                        color: InkTheme.quiet; font-size: 14px;
                         x: 14px; vertical-alignment: center;
                     }
                     TextInput {
                         text <=> root.catalog-query;
-                        color: #f2f2f2; font-size: 15px;
+                        color: InkTheme.ink; font-size: 15px;
                         x: 14px; width: parent.width - 28px;
                         vertical-alignment: center;
                         single-line: true;
@@ -296,7 +402,7 @@ export component AppWindow inherits Window {
             }
             if root.catalog-status != "": Text {
                 text: root.catalog-status;
-                color: #bdbdbd; font-size: 13px; wrap: word-wrap;
+                color: InkTheme.secondary; font-size: 13px; wrap: word-wrap;
             }
             ScrollView {
                 vertical-stretch: 1;
@@ -317,7 +423,7 @@ export component AppWindow inherits Window {
                         clicked => { root.load-more(); }
                     }
                     if root.catalog-loading: Text {
-                        text: "Загружаю…"; color: #9a9a9a; font-size: 14px;
+                        text: "Загружаю…"; color: InkTheme.muted; font-size: 14px;
                         horizontal-alignment: center;
                     }
                 }
@@ -328,12 +434,43 @@ export component AppWindow inherits Window {
         if root.screen == 2: VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Библиотека"; color: #f2f2f2; font-size: 26px;
+                text: "Библиотека"; color: InkTheme.ink; font-size: 26px;
                 font-weight: 800;
             }
+            HorizontalLayout {
+                spacing: 6px;
+                Btn { label: "Моя полка"; primary: !root.library-offline; clicked => { root.library-offline-filter(false); } }
+                Btn { label: "Скачано"; primary: root.library-offline; clicked => { root.library-offline-filter(true); } }
+            }
+            if !root.library-offline: HorizontalLayout {
+                spacing: 6px;
+                Btn {
+                    label: ["Все полки", "Читаю", "Отложено", "Любимое", "Прочитано"][root.shelf-filter];
+                    clicked => { root.library-shelf-filter(mod(root.shelf-filter + 1, 5)); }
+                }
+                Btn {
+                    label: ["По недавним", "По названию", "По прогрессу"][root.library-order];
+                    clicked => { root.library-sort(mod(root.library-order + 1, 3)); }
+                }
+            }
+            if root.android-ui: Text {
+                text: "Свой файл: в приложении «Файлы» выбери «Открыть с помощью» → «Тушь Rust».";
+                color: InkTheme.secondary; wrap: word-wrap; font-size: 13px;
+            }
+            if !root.android-ui: HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 40px; horizontal-stretch: 1;
+                    background: InkTheme.editor; border-radius: 6px;
+                    if root.import-file == "": Text { text: "Путь к CBZ, ZIP или картинке"; color: InkTheme.hint; font-size: 12px; }
+                    TextInput { text <=> root.import-file; color: InkTheme.ink; single-line: true; accepted => { root.import-path(root.import-file); } }
+                }
+                Btn { label: "Импорт"; clicked => { root.import-path(root.import-file); } }
+            }
+            if root.import-status != "": Text { text: root.import-status; color: InkTheme.caption; wrap: word-wrap; }
             if root.library-items.length == 0: Text {
                 text: root.library-status;
-                color: #9a9a9a; font-size: 14px; wrap: word-wrap;
+                color: InkTheme.muted; font-size: 14px; wrap: word-wrap;
             }
             ScrollView {
                 vertical-stretch: 1;
@@ -356,27 +493,41 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 10px;
                 Text {
-                    text: "Ещё"; color: #f2f2f2; font-size: 26px;
+                    text: "Ещё"; color: InkTheme.ink; font-size: 26px;
                     font-weight: 800;
                 }
                 Rectangle {
-                    border-radius: 16px; background: #151515;
-                    border-width: 1px; border-color: #333333;
+                    border-radius: 16px; background: InkTheme.card;
+                    border-width: 1px; border-color: InkTheme.border;
                     VerticalLayout {
                         padding: 14px; spacing: 6px;
                         Text {
                             text: "«Тушь» на Rust — прототип 0.1";
-                            color: #f2f2f2; font-size: 15px; font-weight: 700;
+                            color: InkTheme.ink; font-size: 15px; font-weight: 700;
                         }
                         Text {
                             text: root.more-stats;
-                            color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                            color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                         }
                         Text {
                             text: "Ставится рядом с рабочей «Тушью», данные не пересекаются. Аккаунты и синхронизация появятся в следующих партиях переноса.";
-                            color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                            color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                         }
                     }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Btn { label: "Закладки"; clicked => { root.show-marks(false); } }
+                    Btn { label: "Заметки"; clicked => { root.show-marks(true); } }
+                }
+                Btn { label:"История чтения"; clicked => {root.show-history();} }
+                Btn { label: "Экспорт резервной копии"; clicked => { root.prepare-export(); } }
+                if root.export-status != "": Text { text: root.export-status; wrap: word-wrap; color: InkTheme.caption; }
+                Btn { label: "Тема: " + ["Чёрная","Серая","Белая"][root.theme-index]; clicked => {root.change-theme();} }
+                Btn { label: root.incognito ? "Инкогнито: вкл" : "Инкогнито: выкл"; clicked => { root.toggle-incognito(); } }
+                Btn {
+                    label: root.right-to-left ? "Листание: справа налево" : "Листание: слева направо";
+                    clicked => { root.toggle-direction(); }
                 }
                 Btn {
                     label: root.auto-next
@@ -384,20 +535,59 @@ export component AppWindow inherits Window {
                         : "Автопереход к следующей главе: выкл";
                     clicked => { root.toggle-auto-next(); }
                 }
-                Btn {
-                    label: "Удалить все скачанные главы";
-                    clicked => { root.clear-downloads(); }
+                if root.download-summary != "": Text { text: root.download-summary; color: InkTheme.secondary; wrap: word-wrap; }
+                if root.queued-count > 0: Btn { label: "Отменить очередь (" + root.queued-count + ")"; clicked => { root.cancel-downloads(); } }
+                Btn { label: root.confirm-clear ? "Подтвердить удаление скачанных глав" : "Удалить все скачанные главы";
+                    clicked => { if root.confirm-clear { root.clear-downloads(); } else { root.confirm-clear=true; } }
                 }
+                if root.confirm-clear: Btn { label:"Не удалять"; clicked => {root.confirm-clear=false;} }
                 Rectangle { vertical-stretch: 1; }
             }
         }
 
+        if root.screen == 8: VerticalLayout {
+            spacing: 10px;
+            Text { text: "Экспорт данных"; color: InkTheme.ink; font-size: 24px; }
+            ScrollView {
+                vertical-stretch: 1;
+                Text { text: root.export-summary; color: InkTheme.caption; wrap: word-wrap; }
+            }
+            if !root.android-ui: Rectangle {
+                height: 44px; background: InkTheme.editor;
+                if root.export-folder == "": Text { text: "Папка для новой резервной копии"; color: InkTheme.hint; }
+                TextInput { text <=> root.export-folder; color: InkTheme.ink; single-line: true; }
+            }
+            Btn { label: "Продолжить экспорт"; primary: true; clicked => { root.export-decision(true); } }
+            Btn { label: "Отмена"; clicked => { root.export-decision(false); } }
+        }
+        if root.screen == 7: VerticalLayout {
+            spacing: 10px;
+            Text { text: "Импорт копии"; color: InkTheme.ink; font-size: 24px; }
+            ScrollView {
+                vertical-stretch: 1;
+                Text { text: root.backup-summary; color: InkTheme.caption; wrap: word-wrap; }
+            }
+            Btn { label: "Объединить данные"; primary: true; clicked => { root.backup-decision(true); } }
+            Btn { label: "Отмена"; clicked => { root.backup-decision(false); } }
+        }
+        if root.screen == 6: VerticalLayout {
+            spacing: 8px;
+            Btn { label: "‹ Ещё"; clicked => { root.nav(3); } }
+            Text { text: root.marks-title; color: InkTheme.ink; font-size: 24px; }
+            if root.marks-list.length == 0: Text { text: "Пока пусто."; color: InkTheme.hint; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    for mark[i] in root.marks-list: Btn { label: mark; clicked => { root.open-mark(i); } }
+                }
+            }
+        }
         // ---------- Карточка ----------
         if root.screen == 4: VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 Text {
-                    text: "‹ Назад"; color: #f2f2f2; font-size: 16px;
+                    text: "‹ Назад"; color: InkTheme.ink; font-size: 16px;
                     font-weight: 700;
                     TouchArea { clicked => { root.detail-back(); } }
                 }
@@ -411,8 +601,8 @@ export component AppWindow inherits Window {
                         spacing: 14px;
                         Rectangle {
                             width: 118px; height: 168px;
-                            border-radius: 8px; background: #1c1c1c;
-                            border-width: 1px; border-color: #333333;
+                            border-radius: 8px; background: InkTheme.block;
+                            border-width: 1px; border-color: InkTheme.border;
                             clip: true;
                             if root.detail-has-cover: Image {
                                 source: root.detail-cover;
@@ -420,7 +610,7 @@ export component AppWindow inherits Window {
                                 image-fit: cover;
                             }
                             if !root.detail-has-cover: Text {
-                                text: "ТУШЬ"; color: #555555; font-size: 15px;
+                                text: "ТУШЬ"; color: InkTheme.dots; font-size: 15px;
                                 font-weight: 800; letter-spacing: 3px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -431,22 +621,22 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             Text {
                                 text: root.detail-title;
-                                color: #f2f2f2; font-size: 21px;
+                                color: InkTheme.ink; font-size: 21px;
                                 font-weight: 800; wrap: word-wrap;
                             }
                             Text {
                                 text: root.detail-meta;
-                                color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                                color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                             }
                             Text {
                                 text: root.detail-tags;
-                                color: #bdbdbd; font-size: 12px; wrap: word-wrap;
+                                color: InkTheme.secondary; font-size: 12px; wrap: word-wrap;
                             }
                         }
                     }
                     if root.detail-desc != "": Text {
                         text: root.detail-desc;
-                        color: #d8d8d8; font-size: 14px; wrap: word-wrap;
+                        color: InkTheme.copy; font-size: 14px; wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: 10px;
@@ -462,24 +652,35 @@ export component AppWindow inherits Window {
                             clicked => { root.detail-toggle-library(); }
                         }
                     }
+                    if root.remote-title && root.chapters.length > 0: HorizontalLayout {
+                        spacing: 6px;
+                        Btn { label: "Скачать 5"; clicked => { root.batch-download(false); } }
+                        Btn { label: root.confirm-batch ? "Подтвердить все" : "Скачать всё";
+                            clicked => { if root.confirm-batch {root.batch-download(true);} else {root.confirm-batch=true;} } }
+                    }
+                    if root.confirm-batch: Btn { label: "Не скачивать все"; clicked => {root.confirm-batch=false;} }
+                    if root.detail-in-library: Btn {
+                        label: "Полка: " + ["Читаю", "Отложено", "Любимое", "Прочитано"][root.detail-shelf];
+                        clicked => { root.move-shelf(mod(root.detail-shelf + 1, 4)); }
+                    }
                     Text {
                         text: "ГЛАВЫ";
-                        color: #bdbdbd; font-size: 11px; letter-spacing: 2px;
+                        color: InkTheme.secondary; font-size: 11px; letter-spacing: 2px;
                     }
                     if root.detail-status != "": Text {
                         text: root.detail-status;
-                        color: #bdbdbd; font-size: 13px; wrap: word-wrap;
+                        color: InkTheme.secondary; font-size: 13px; wrap: word-wrap;
                     }
                     if root.detail-loading: Text {
-                        text: "Загружаю главы…"; color: #9a9a9a;
+                        text: "Загружаю главы…"; color: InkTheme.muted;
                         font-size: 14px;
                     }
                     VerticalLayout {
                         spacing: 4px;
                         for ch[i] in root.chapters: Rectangle {
                             height: 54px; border-radius: 12px;
-                            background: #141414;
-                            border-width: 1px; border-color: #2c2c2c;
+                            background: InkTheme.row;
+                            border-width: 1px; border-color: InkTheme.faint;
                             HorizontalLayout {
                                 padding-left: 14px; padding-right: 6px;
                                 spacing: 8px;
@@ -488,27 +689,27 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     Text {
                                         text: ch.label;
-                                        color: ch.read ? #777777 : #f2f2f2;
+                                        color: ch.read ? InkTheme.quiet : InkTheme.ink;
                                         font-size: 15px; font-weight: 700;
                                         overflow: elide;
                                     }
                                     Text {
                                         text: ch.sub;
-                                        color: #9a9a9a; font-size: 12px;
+                                        color: InkTheme.muted; font-size: 12px;
                                         overflow: elide;
                                     }
                                 }
                                 if ch.downloaded: Text {
-                                    text: "✓ офлайн"; color: #bdbdbd;
+                                    text: "✓ офлайн"; color: InkTheme.secondary;
                                     font-size: 12px;
                                     vertical-alignment: center;
                                 }
                                 if !ch.downloaded && !ch.locked: Rectangle {
                                     width: 44px; height: 44px;
                                     border-radius: 12px;
-                                    background: #1f1f1f;
+                                    background: InkTheme.control;
                                     Text {
-                                        text: "↓"; color: #f2f2f2;
+                                        text: "↓"; color: InkTheme.ink;
                                         font-size: 18px; font-weight: 800;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -563,38 +764,31 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Постранично
-            if root.reader-mode == 0: Rectangle {
-                width: 100%; height: 100%;
-                if root.reader-pages-count > 0: Image {
-                    source: root.pages[root.reader-page].img;
-                    width: 100%; height: 100%;
-                    image-fit: contain;
-                }
-                TouchArea {
-                    x: 0; width: parent.width * 35%; height: 100%;
-                    clicked => { root.reader-prev-page(); }
-                }
-                TouchArea {
-                    x: parent.width * 35%; width: parent.width * 30%;
-                    height: 100%;
-                    clicked => { root.reader-chrome = !root.reader-chrome; }
-                }
-                TouchArea {
-                    x: parent.width * 65%; width: parent.width * 35%;
-                    height: 100%;
-                    clicked => { root.reader-next-page(); }
-                }
+            // Постранично: касания, свайп, двойной тап и щипок; слои управления не увеличиваются.
+            if root.reader-mode == 0: ReaderPage {
+                width:100%;height:100%;
+                page-image: root.reader-pages-count>0 ? root.pages[root.reader-page].img : root.empty-page-image;
+                page-index:root.reader-page;
+                page-key:root.reader-page-key;
+                reset-token:root.reader-zoom-reset;
+                right-to-left:root.right-to-left;
+                next-page => {root.reader-next-page();}
+                previous-page => {root.reader-prev-page();}
+                toggle-chrome => {root.reader-chrome=!root.reader-chrome;}
+                zoom-changed(value) => {root.reader-zoom=value;}
             }
 
+            if root.dim-level > 0: Rectangle {
+                width: 100%; height: 100%;background: #000; opacity: root.dim-level * 0.15;
+            }
             if root.reader-status != "": Rectangle {
                 x: 16px; y: parent.height / 2 - 40px;
                 width: parent.width - 32px; height: 80px;
-                border-radius: 16px; background: #151515;
-                border-width: 1px; border-color: #3a3a3a;
+                border-radius: 16px; background: InkTheme.card;
+                border-width: 1px; border-color: InkTheme.outline;
                 Text {
                     text: root.reader-status;
-                    color: #f2f2f2; font-size: 14px; wrap: word-wrap;
+                    color: InkTheme.ink; font-size: 14px; wrap: word-wrap;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
             }
@@ -602,11 +796,11 @@ export component AppWindow inherits Window {
             // Верхняя панель
             if root.reader-chrome: Rectangle {
                 x: 0; y: 0; width: 100%; height: 64px;
-                background: #0a0a0ae6;
+                background: InkTheme.overlay;
                 HorizontalLayout {
                     padding: 12px; spacing: 10px;
                     Text {
-                        text: "‹"; color: #f2f2f2; font-size: 26px;
+                        text: "‹"; color: InkTheme.ink; font-size: 26px;
                         font-weight: 800; vertical-alignment: center;
                         TouchArea { clicked => { root.reader-back(); } }
                     }
@@ -614,32 +808,59 @@ export component AppWindow inherits Window {
                         alignment: center;
                         horizontal-stretch: 1;
                         Text {
-                            text: root.reader-title; color: #f2f2f2;
+                            text: root.reader-title; color: InkTheme.ink;
                             font-size: 15px; font-weight: 700; overflow: elide;
                         }
                         Text {
-                            text: root.reader-sub; color: #9a9a9a;
+                            text: root.reader-sub; color: InkTheme.muted;
                             font-size: 12px; overflow: elide;
                         }
                     }
                     Text {
-                        text: "↓"; color: #f2f2f2; font-size: 20px;
+                        text: "⋯"; color: InkTheme.ink; font-size: 20px; vertical-alignment: center;
+                        TouchArea { clicked => { root.reader-tools = !root.reader-tools; } }
+                    }
+                    Text {
+                        text: "↓"; color: InkTheme.ink; font-size: 20px;
                         font-weight: 800; vertical-alignment: center;
                         TouchArea { clicked => { root.reader-download(); } }
                     }
                     Text {
                         text: root.reader-mode == 1 ? "Страницы" : "Лента";
-                        color: #f2f2f2; font-size: 13px; font-weight: 700;
+                        color: InkTheme.ink; font-size: 13px; font-weight: 700;
                         vertical-alignment: center;
                         TouchArea { clicked => { root.reader-toggle-mode(); } }
                     }
                 }
             }
 
+            if root.reader-tools: Rectangle {
+                x: 8px; y: 62px; width: root.width - 16px; height: min(292px, parent.height - 70px); background: InkTheme.editor;
+                VerticalLayout {
+                    padding: 8px; spacing: 6px;
+                    Btn { label: "Поставить / снять закладку"; clicked => { root.save-bookmark(); } }
+                    Rectangle {
+                        height: 32px; background: InkTheme.border;
+                        if root.note-text == "": Text { text: "Заметка к этой главе"; color: InkTheme.hint; }
+                        TextInput { text <=> root.note-text; color: InkTheme.ink; single-line: true; }
+                    }
+                    Btn { label: "Сохранить заметку"; clicked => { root.save-chapter-note(); } }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Btn { label: "Затемнение: " + root.dim-level; clicked => {root.change-reader-dim();} }
+                        Btn { label: root.auto-scroll ? "Автоскролл: вкл" : "Автоскролл: выкл"; clicked => {root.auto-scroll-toggle();} }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Btn { label: root.scroll-speed + " px/с"; clicked => {root.speed-cycle();} }
+                        Btn { label: root.sleep-label; clicked => { root.sleep-timer(root.sleep-label == "Сон: выкл" ? 15 : root.sleep-label == "Сон: 15 мин" ? 30 : root.sleep-label == "Сон: 30 мин" ? 60 : 0); } }
+                    }
+                }
+            }
             // Нижняя панель
             if root.reader-chrome: Rectangle {
                 x: 0; y: parent.height - 64px; width: 100%; height: 64px;
-                background: #0a0a0ae6;
+                background: InkTheme.overlay;
                 HorizontalLayout {
                     padding: 12px; spacing: 10px;
                     Btn {
@@ -650,7 +871,7 @@ export component AppWindow inherits Window {
                         text: root.reader-mode == 0
                             ? (root.reader-page + 1) + " / " + root.reader-pages-count
                             : root.reader-pages-count + " стр.";
-                        color: #bdbdbd; font-size: 13px;
+                        color: InkTheme.secondary; font-size: 13px;
                         vertical-alignment: center;
                         horizontal-alignment: center;
                         width: 76px;
@@ -665,17 +886,17 @@ export component AppWindow inherits Window {
 
         // Нижняя навигация
         if root.screen < 4: Rectangle {
-            height: 62px; border-radius: 24px; background: #1b1b1b;
-            border-width: 1px; border-color: #333333;
+            height: 62px; border-radius: 24px; background: InkTheme.bar;
+            border-width: 1px; border-color: InkTheme.border;
             HorizontalLayout {
                 padding: 5px; spacing: 4px;
                 for label[i] in ["Главная", "Каталог", "Библиотека", "Ещё"]:
                     Rectangle {
                         horizontal-stretch: 1; border-radius: 18px;
-                        background: root.screen == i ? #f2f2f2 : transparent;
+                        background: root.screen == i ? InkTheme.ink : transparent;
                         Text {
                             text: label; font-size: 12px; font-weight: 700;
-                            color: root.screen == i ? #0a0a0a : #9a9a9a;
+                            color: root.screen == i ? InkTheme.canvas : InkTheme.muted;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -683,5 +904,6 @@ export component AppWindow inherits Window {
                     }
             }
         }
+    }
     }
 }

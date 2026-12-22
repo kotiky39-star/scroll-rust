@@ -1,3 +1,7 @@
 [workspace]
 members = ["app"]
+exclude = ["local-import"]
 resolver = "2"
+
+[profile.release]
+opt-level = 2

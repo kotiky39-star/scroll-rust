@@ -42,6 +42,7 @@ pub struct Chapter {
 
 pub fn source_label(source: &str) -> &'static str {
     match source {
+        "local" => "С устройства",
         "senkuro" => "Senkuro",
         "mangalib" => "MangaLib",
         _ => "MangaDex",
@@ -141,9 +142,10 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     use std::io::Read;
     resp.into_reader()
-        .take(40 * 1024 * 1024)
+        .take(40 * 1024 * 1024 + 1)
         .read_to_end(&mut buf)
         .map_err(|_| "Сеть оборвалась при загрузке".to_string())?;
+    if buf.len() > 40 * 1024 * 1024 { return Err("Изображение больше 40 МБ.".into()); }
     Ok(buf)
 }
 
@@ -181,7 +183,7 @@ fn s(v: &Value) -> String {
     }
 }
 
-fn chapter_sort(a: &Chapter, b: &Chapter) -> std::cmp::Ordering {
+pub(crate) fn chapter_sort(a: &Chapter, b: &Chapter) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let an = a.number.parse::<f64>().ok();
     let bn = b.number.parse::<f64>().ok();
