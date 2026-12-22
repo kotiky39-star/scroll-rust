@@ -1,0 +1,687 @@
+import { ScrollView } from "std-widgets.slint";
+
+export struct MangaItem {
+    title: string,
+    meta: string,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct ChapterItem {
+    label: string,
+    sub: string,
+    read: bool,
+    downloaded: bool,
+    locked: bool,
+}
+
+export struct PageItem {
+    img: image,
+    ratio: float,
+}
+
+component Dots inherits HorizontalLayout {
+    spacing: 7px;
+    for i in 26: Rectangle {
+        width: 3px; height: 3px; border-radius: 2px;
+        background: #3a3a3a;
+        y: 4px;
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    height: 36px;
+    border-radius: 18px;
+    background: active ? #f2f2f2 : #161616;
+    border-width: 1px;
+    border-color: active ? #f2f2f2 : #3a3a3a;
+    Text {
+        text: label; font-size: 13px; font-weight: 700;
+        color: active ? #0a0a0a : #bdbdbd;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component MangaCard inherits Rectangle {
+    in property <MangaItem> item;
+    callback clicked;
+    background: transparent;
+    VerticalLayout {
+        spacing: 5px;
+        Rectangle {
+            height: 168px;
+            border-radius: 8px;
+            background: #1c1c1c;
+            border-width: 1px; border-color: #333333;
+            clip: true;
+            if item.has-cover: Image {
+                source: item.cover;
+                width: 100%; height: 100%;
+                image-fit: cover;
+            }
+            if !item.has-cover: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "ТУШЬ"; color: #555555; font-size: 15px;
+                    font-weight: 800; letter-spacing: 3px;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Dots { }
+                }
+            }
+        }
+        Text {
+            text: item.title; color: #f2f2f2; font-size: 13px;
+            font-weight: 700; overflow: elide;
+        }
+        Text {
+            text: item.meta; color: #9a9a9a; font-size: 11px; overflow: elide;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component Btn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked;
+    height: 46px;
+    border-radius: 14px;
+    background: primary ? #f2f2f2 : #1b1b1b;
+    border-width: 1px;
+    border-color: primary ? #f2f2f2 : #3a3a3a;
+    Text {
+        text: label; font-size: 14px; font-weight: 700;
+        color: primary ? #0a0a0a : #f2f2f2;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component AppWindow inherits Window {
+    title: "Тушь";
+    background: #0a0a0a;
+
+    in-out property <int> screen: 0; // 0 главная 1 каталог 2 библиотека 3 ещё 4 карточка 5 читалка
+    in property <[MangaItem]> home-items;
+    in property <[MangaItem]> catalog-items;
+    in property <[MangaItem]> library-items;
+    in property <[ChapterItem]> chapters;
+    in property <[PageItem]> pages;
+
+    in property <string> home-status;
+    in property <string> catalog-status;
+    in property <string> library-status;
+    in-out property <int> catalog-source: 0; // 0 Senkuro 1 MangaDex 2 MangaLib
+    in-out property <string> catalog-query: "";
+    in property <bool> catalog-loading: false;
+    in property <bool> catalog-has-next: false;
+
+    in property <string> detail-title;
+    in property <string> detail-meta;
+    in property <string> detail-desc;
+    in property <string> detail-tags;
+    in property <string> detail-status;
+    in property <image> detail-cover;
+    in property <bool> detail-has-cover: false;
+    in property <bool> detail-in-library: false;
+    in property <bool> detail-loading: false;
+
+    in property <string> reader-title;
+    in property <string> reader-sub;
+    in property <string> reader-status;
+    in-out property <int> reader-mode: 0; // 0 постранично 1 лента
+    in-out property <int> reader-page: 0;
+    in property <int> reader-pages-count: 0;
+    in-out property <bool> reader-chrome: true;
+    in-out property <length> reader-scroll-y: 0px;
+    in-out property <length> reader-viewport-h: 0px;
+    in-out property <length> reader-visible-h: 0px;
+
+    in property <string> more-stats;
+    in property <bool> auto-next: true;
+
+    callback nav(int);
+    callback open-item(int, int); // section: 0 home, 1 catalog, 2 library
+    callback source-changed(int);
+    callback search(string);
+    callback load-more();
+    callback quick-svinarnik();
+    callback detail-back();
+    callback detail-toggle-library();
+    callback detail-read();
+    callback open-chapter(int);
+    callback download-chapter(int);
+    callback reader-back();
+    callback reader-next-page();
+    callback reader-prev-page();
+    callback reader-toggle-mode();
+    callback reader-next-chapter();
+    callback reader-prev-chapter();
+    callback reader-download();
+    callback clear-downloads();
+    callback toggle-auto-next();
+
+    VerticalLayout {
+        padding: root.screen == 5 ? 0px : 16px;
+        spacing: 12px;
+
+        // Шапка (не в читалке)
+        if root.screen != 5: VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 38px; height: 38px; border-radius: 10px;
+                    background: #f2f2f2;
+                    Text {
+                        text: "Т"; color: #0a0a0a; font-size: 20px;
+                        font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "Тушь"; color: #f2f2f2; font-size: 22px;
+                    font-weight: 800; vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Rust · 0.1"; color: #9a9a9a; font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            Dots { }
+        }
+
+        // ---------- Главная ----------
+        if root.screen == 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Манга офлайн и онлайн";
+                    color: #f2f2f2; font-size: 24px; font-weight: 800;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Senkuro · MangaDex · MangaLib. Скачанные главы читаются без сети.";
+                    color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                }
+                Btn {
+                    label: "Читать «Свинарник» в Senkuro";
+                    primary: true;
+                    clicked => { root.quick-svinarnik(); }
+                }
+                Text {
+                    text: "ПРОДОЛЖИТЬ";
+                    color: #bdbdbd; font-size: 11px; letter-spacing: 2px;
+                }
+                if root.home-items.length == 0: Text {
+                    text: root.home-status;
+                    color: #9a9a9a; font-size: 14px; wrap: word-wrap;
+                }
+                GridLayout {
+                    spacing: 10px;
+                    for item[i] in root.home-items: MangaCard {
+                        item: item;
+                        row: floor(i / 3);
+                        col: mod(i, 3);
+                        horizontal-stretch: 1;
+                        clicked => { root.open-item(0, i); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------- Каталог ----------
+        if root.screen == 1: VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Каталог"; color: #f2f2f2; font-size: 26px;
+                font-weight: 800;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Chip {
+                    label: "Senkuro"; active: root.catalog-source == 0;
+                    horizontal-stretch: 1;
+                    clicked => { root.source-changed(0); }
+                }
+                Chip {
+                    label: "MangaDex"; active: root.catalog-source == 1;
+                    horizontal-stretch: 1;
+                    clicked => { root.source-changed(1); }
+                }
+                Chip {
+                    label: "MangaLib"; active: root.catalog-source == 2;
+                    horizontal-stretch: 1;
+                    clicked => { root.source-changed(2); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 46px; border-radius: 14px;
+                    background: #161616;
+                    border-width: 1px; border-color: #3a3a3a;
+                    if root.catalog-query == "": Text {
+                        text: root.catalog-source == 0
+                            ? "Поиск по-английски, напр. berserk"
+                            : "Название манги";
+                        color: #777777; font-size: 14px;
+                        x: 14px; vertical-alignment: center;
+                    }
+                    TextInput {
+                        text <=> root.catalog-query;
+                        color: #f2f2f2; font-size: 15px;
+                        x: 14px; width: parent.width - 28px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => { root.search(root.catalog-query); }
+                    }
+                }
+                Btn {
+                    label: "Найти"; primary: true; width: 92px;
+                    clicked => { root.search(root.catalog-query); }
+                }
+            }
+            if root.catalog-status != "": Text {
+                text: root.catalog-status;
+                color: #bdbdbd; font-size: 13px; wrap: word-wrap;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 12px;
+                    GridLayout {
+                        spacing: 10px;
+                        for item[i] in root.catalog-items: MangaCard {
+                            item: item;
+                            row: floor(i / 3);
+                            col: mod(i, 3);
+                            horizontal-stretch: 1;
+                            clicked => { root.open-item(1, i); }
+                        }
+                    }
+                    if root.catalog-has-next && !root.catalog-loading: Btn {
+                        label: "Показать ещё";
+                        clicked => { root.load-more(); }
+                    }
+                    if root.catalog-loading: Text {
+                        text: "Загружаю…"; color: #9a9a9a; font-size: 14px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ---------- Библиотека ----------
+        if root.screen == 2: VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Библиотека"; color: #f2f2f2; font-size: 26px;
+                font-weight: 800;
+            }
+            if root.library-items.length == 0: Text {
+                text: root.library-status;
+                color: #9a9a9a; font-size: 14px; wrap: word-wrap;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                GridLayout {
+                    spacing: 10px;
+                    for item[i] in root.library-items: MangaCard {
+                        item: item;
+                        row: floor(i / 3);
+                        col: mod(i, 3);
+                        horizontal-stretch: 1;
+                        clicked => { root.open-item(2, i); }
+                    }
+                }
+            }
+        }
+
+        // ---------- Ещё ----------
+        if root.screen == 3: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Ещё"; color: #f2f2f2; font-size: 26px;
+                    font-weight: 800;
+                }
+                Rectangle {
+                    border-radius: 16px; background: #151515;
+                    border-width: 1px; border-color: #333333;
+                    VerticalLayout {
+                        padding: 14px; spacing: 6px;
+                        Text {
+                            text: "«Тушь» на Rust — прототип 0.1";
+                            color: #f2f2f2; font-size: 15px; font-weight: 700;
+                        }
+                        Text {
+                            text: root.more-stats;
+                            color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Ставится рядом с рабочей «Тушью», данные не пересекаются. Аккаунты и синхронизация появятся в следующих партиях переноса.";
+                            color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                        }
+                    }
+                }
+                Btn {
+                    label: root.auto-next
+                        ? "Автопереход к следующей главе: вкл"
+                        : "Автопереход к следующей главе: выкл";
+                    clicked => { root.toggle-auto-next(); }
+                }
+                Btn {
+                    label: "Удалить все скачанные главы";
+                    clicked => { root.clear-downloads(); }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------- Карточка ----------
+        if root.screen == 4: VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                Text {
+                    text: "‹ Назад"; color: #f2f2f2; font-size: 16px;
+                    font-weight: 700;
+                    TouchArea { clicked => { root.detail-back(); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Rectangle {
+                            width: 118px; height: 168px;
+                            border-radius: 8px; background: #1c1c1c;
+                            border-width: 1px; border-color: #333333;
+                            clip: true;
+                            if root.detail-has-cover: Image {
+                                source: root.detail-cover;
+                                width: 100%; height: 100%;
+                                image-fit: cover;
+                            }
+                            if !root.detail-has-cover: Text {
+                                text: "ТУШЬ"; color: #555555; font-size: 15px;
+                                font-weight: 800; letter-spacing: 3px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: root.detail-title;
+                                color: #f2f2f2; font-size: 21px;
+                                font-weight: 800; wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.detail-meta;
+                                color: #9a9a9a; font-size: 13px; wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.detail-tags;
+                                color: #bdbdbd; font-size: 12px; wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.detail-desc != "": Text {
+                        text: root.detail-desc;
+                        color: #d8d8d8; font-size: 14px; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Btn {
+                            label: "Читать"; primary: true;
+                            horizontal-stretch: 1;
+                            clicked => { root.detail-read(); }
+                        }
+                        Btn {
+                            label: root.detail-in-library
+                                ? "В библиотеке ✓" : "В библиотеку";
+                            horizontal-stretch: 1;
+                            clicked => { root.detail-toggle-library(); }
+                        }
+                    }
+                    Text {
+                        text: "ГЛАВЫ";
+                        color: #bdbdbd; font-size: 11px; letter-spacing: 2px;
+                    }
+                    if root.detail-status != "": Text {
+                        text: root.detail-status;
+                        color: #bdbdbd; font-size: 13px; wrap: word-wrap;
+                    }
+                    if root.detail-loading: Text {
+                        text: "Загружаю главы…"; color: #9a9a9a;
+                        font-size: 14px;
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        for ch[i] in root.chapters: Rectangle {
+                            height: 54px; border-radius: 12px;
+                            background: #141414;
+                            border-width: 1px; border-color: #2c2c2c;
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 6px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: ch.label;
+                                        color: ch.read ? #777777 : #f2f2f2;
+                                        font-size: 15px; font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: ch.sub;
+                                        color: #9a9a9a; font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                }
+                                if ch.downloaded: Text {
+                                    text: "✓ офлайн"; color: #bdbdbd;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                if !ch.downloaded && !ch.locked: Rectangle {
+                                    width: 44px; height: 44px;
+                                    border-radius: 12px;
+                                    background: #1f1f1f;
+                                    Text {
+                                        text: "↓"; color: #f2f2f2;
+                                        font-size: 18px; font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        clicked => { root.download-chapter(i); }
+                                    }
+                                }
+                            }
+                            TouchArea {
+                                x: 0; width: parent.width - 56px; height: 100%;
+                                clicked => { root.open-chapter(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- Читалка ----------
+        if root.screen == 5: Rectangle {
+            vertical-stretch: 1;
+            background: #000000;
+
+            // Лента вниз
+            if root.reader-mode == 1: ScrollView {
+                width: 100%; height: 100%;
+                content-y <=> root.reader-scroll-y;
+                content-height <=> root.reader-viewport-h;
+                changed visible-height => {
+                    root.reader-visible-h = self.visible-height;
+                }
+                VerticalLayout {
+                    spacing: 0px;
+                    for page in root.pages: Image {
+                        source: page.img;
+                        width: 100%;
+                        height: self.width * page.ratio;
+                        image-fit: fill;
+                    }
+                    if root.reader-pages-count > 0: VerticalLayout {
+                        padding: 20px; spacing: 10px;
+                        Btn {
+                            label: "Следующая глава →"; primary: true;
+                            clicked => { root.reader-next-chapter(); }
+                        }
+                        Btn {
+                            label: "К списку глав";
+                            clicked => { root.reader-back(); }
+                        }
+                    }
+                }
+            }
+
+            // Постранично
+            if root.reader-mode == 0: Rectangle {
+                width: 100%; height: 100%;
+                if root.reader-pages-count > 0: Image {
+                    source: root.pages[root.reader-page].img;
+                    width: 100%; height: 100%;
+                    image-fit: contain;
+                }
+                TouchArea {
+                    x: 0; width: parent.width * 35%; height: 100%;
+                    clicked => { root.reader-prev-page(); }
+                }
+                TouchArea {
+                    x: parent.width * 35%; width: parent.width * 30%;
+                    height: 100%;
+                    clicked => { root.reader-chrome = !root.reader-chrome; }
+                }
+                TouchArea {
+                    x: parent.width * 65%; width: parent.width * 35%;
+                    height: 100%;
+                    clicked => { root.reader-next-page(); }
+                }
+            }
+
+            if root.reader-status != "": Rectangle {
+                x: 16px; y: parent.height / 2 - 40px;
+                width: parent.width - 32px; height: 80px;
+                border-radius: 16px; background: #151515;
+                border-width: 1px; border-color: #3a3a3a;
+                Text {
+                    text: root.reader-status;
+                    color: #f2f2f2; font-size: 14px; wrap: word-wrap;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+
+            // Верхняя панель
+            if root.reader-chrome: Rectangle {
+                x: 0; y: 0; width: 100%; height: 64px;
+                background: #0a0a0ae6;
+                HorizontalLayout {
+                    padding: 12px; spacing: 10px;
+                    Text {
+                        text: "‹"; color: #f2f2f2; font-size: 26px;
+                        font-weight: 800; vertical-alignment: center;
+                        TouchArea { clicked => { root.reader-back(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.reader-title; color: #f2f2f2;
+                            font-size: 15px; font-weight: 700; overflow: elide;
+                        }
+                        Text {
+                            text: root.reader-sub; color: #9a9a9a;
+                            font-size: 12px; overflow: elide;
+                        }
+                    }
+                    Text {
+                        text: "↓"; color: #f2f2f2; font-size: 20px;
+                        font-weight: 800; vertical-alignment: center;
+                        TouchArea { clicked => { root.reader-download(); } }
+                    }
+                    Text {
+                        text: root.reader-mode == 1 ? "Страницы" : "Лента";
+                        color: #f2f2f2; font-size: 13px; font-weight: 700;
+                        vertical-alignment: center;
+                        TouchArea { clicked => { root.reader-toggle-mode(); } }
+                    }
+                }
+            }
+
+            // Нижняя панель
+            if root.reader-chrome: Rectangle {
+                x: 0; y: parent.height - 64px; width: 100%; height: 64px;
+                background: #0a0a0ae6;
+                HorizontalLayout {
+                    padding: 12px; spacing: 10px;
+                    Btn {
+                        label: "← Глава"; horizontal-stretch: 1;
+                        clicked => { root.reader-prev-chapter(); }
+                    }
+                    Text {
+                        text: root.reader-mode == 0
+                            ? (root.reader-page + 1) + " / " + root.reader-pages-count
+                            : root.reader-pages-count + " стр.";
+                        color: #bdbdbd; font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                        width: 76px;
+                    }
+                    Btn {
+                        label: "Глава →"; horizontal-stretch: 1;
+                        clicked => { root.reader-next-chapter(); }
+                    }
+                }
+            }
+        }
+
+        // Нижняя навигация
+        if root.screen < 4: Rectangle {
+            height: 62px; border-radius: 24px; background: #1b1b1b;
+            border-width: 1px; border-color: #333333;
+            HorizontalLayout {
+                padding: 5px; spacing: 4px;
+                for label[i] in ["Главная", "Каталог", "Библиотека", "Ещё"]:
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 18px;
+                        background: root.screen == i ? #f2f2f2 : transparent;
+                        Text {
+                            text: label; font-size: 12px; font-weight: 700;
+                            color: root.screen == i ? #0a0a0a : #9a9a9a;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.nav(i); } }
+                    }
+            }
+        }
+    }
+}
