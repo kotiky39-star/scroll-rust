@@ -7,6 +7,7 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde"] }
 tush-local-import = { path = "../local-import" }
 tempfile = "3"
 slint = { version = "1.9", features = ["backend-android-activity-06"] }

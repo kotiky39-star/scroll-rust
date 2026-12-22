@@ -31,4 +31,6 @@ To check the finished APK on the Redmi: cold-open a locally owned book, open an 
 
 ## Scope still open from the original
 
-Original Java/JS provides eight multi-source adapters, the Rust baseline three (Senkuro, MangaDex, MangaLib). ReManga, Comick and the three Madara catalogs, library update badges, full download scheduling, complete reading statistics/history, accounts/sync, in-app file picker, and on-device gesture/key and PDF checks are distinct items, not implied by the local reading and backup work. Do not equate opening an Android intent with all five source adapters or with a complete port. Keep upstream access restrictions intact.
+Original Java/JS provides eight multi-source adapters, the Rust baseline three (Senkuro, MangaDex, MangaLib). ReManga, Comick and the three Madara catalogs, library update badges, full download scheduling, complete reading analytics, production cloud-account/real-device verification, in-app file picker, and on-device gesture/key and PDF checks are distinct items, not implied by the local reading and backup work. Do not equate opening an Android intent with all five source adapters or with a complete port. Keep upstream access restrictions intact.
+
+**Cloud**: authenticated access is explicit, never on launch. See PORT_STATUS.md and CLOUD-MERGE.md for scope binding, preview, CAS, and the host-only acceptance boundary. The release builder should verify sign-in with a dedicated test account and a correctly RLS-protected project before enabling it in a real environment. Never bundle a service-role key.

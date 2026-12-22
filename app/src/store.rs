@@ -94,6 +94,9 @@ pub struct Mark {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
+    // Local consent/ownership marker, never copied by portable backup or cloud export.
+    #[serde(default)]
+    pub cloud_scope: Option<String>,
     pub library: Vec<Manga>,
     pub progress: HashMap<String, Progress>, // manga_id -> прогресс
     pub read_chapters: HashSet<String>,      // chapter_id
@@ -112,6 +115,8 @@ pub struct State {
     pub theme_index: u8,
     #[serde(default)]
     pub reading_millis: u64,
+    #[serde(default)]
+    pub journal: crate::reading_journal::ReadingJournal,
     #[serde(default)]
     pub dim_level: u8,
     #[serde(default = "default_scroll_speed")]
@@ -132,6 +137,7 @@ fn default_scroll_speed() -> u16 {
 impl Default for State {
     fn default() -> Self {
         State {
+            cloud_scope: None,
             library: Vec::new(),
             shelves: HashMap::new(),
             library_updated: HashMap::new(),
@@ -139,6 +145,7 @@ impl Default for State {
             incognito: false,
             theme_index: 0,
             reading_millis: 0,
+            journal: Default::default(),
             dim_level: 0,
             scroll_speed: default_scroll_speed(),
             bookmarks: Vec::new(),

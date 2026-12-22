@@ -293,6 +293,23 @@ fn opened_file_import_offline_restart_and_incomplete_chapter() {
     ui.invoke_reader_next_page();
     ui.invoke_reader_back();
     assert_eq!(State::load().progress.get(&m.id).unwrap().page, 10);
+    // Clearing the journal is distinct from deleting books, resume positions or totals.
+    ui.invoke_nav(3);
+    ui.invoke_show_history();
+    assert!(ui.get_marks_list().row_count() > 0);
+    ui.invoke_clear_history(); // no confirmation yet
+    assert!(ui.get_marks_list().row_count() > 0);
+    ui.set_confirm_history(true);
+    ui.invoke_clear_history();
+    assert_eq!(ui.get_marks_list().row_count(), 0);
+    let mut restarted = State::load();
+    restarted.journal.seed_history(&restarted.progress);
+    assert!(restarted.journal.history().is_empty());
+    assert_eq!(restarted.progress.get(&m.id).unwrap().page, 10);
+    assert_eq!(restarted.imports.len(), 1);
+    assert!(!restarted.downloads.is_empty());
+    // During the private reader flow no public page observations are emitted.
+    let before_private = serde_json::to_value(&restarted.journal).unwrap();
     let out = dir.0.join("exports");
     std::fs::create_dir(&out).unwrap();
     ui.invoke_nav(3);
@@ -339,6 +356,11 @@ fn opened_file_import_offline_restart_and_incomplete_chapter() {
     tick_reader(&mut core.borrow_mut(), &ui, end);
     assert_eq!(ui.get_screen(), 4);
     assert!(ui.get_detail_status().contains("сна"));
+    assert_eq!(
+        serde_json::to_value(&core.borrow().state.journal).unwrap(),
+        before_private
+    );
+    cloud_ui::exercise_app(&ui, &core, |check| until(check));
 }
 
 #[test]

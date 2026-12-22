@@ -1,6 +1,6 @@
 import { ReaderInput } from "reader-input.slint";
 import { ReaderPage } from "reader-page.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 
 global InkTheme {
     in-out property <int> choice: 0;
@@ -151,6 +151,22 @@ export component AppWindow inherits Window {
     in property <string> export-summary;
     in property <string> export-status;
     in-out property <string> export-folder;
+    in-out property <string> cloud-origin;
+    in-out property <string> cloud-key;
+    in-out property <string> cloud-email;
+    in-out property <string> cloud-password;
+    in-out property <bool> cloud-signup-confirm;
+    in property <bool> cloud-logged;
+    in property <bool> cloud-bound;
+    in property <bool> cloud-can-bind;
+    in property <string> cloud-binding;
+    callback cloud-bind();
+    in property <bool> cloud-busy;
+    in property <bool> cloud-review;
+    in property <string> cloud-status;
+    in property <string> cloud-summary;
+    callback cloud-enter(); callback cloud-leave(); callback cloud-logout();
+    callback cloud-auth(bool); callback cloud-read(); callback cloud-decide(int);
     callback prepare-export();
     callback export-decision(bool);
     callback backup-decision(bool);
@@ -181,6 +197,9 @@ export component AppWindow inherits Window {
     callback save-chapter-note();
     callback show-marks(bool);
     callback show-history();
+    callback clear-history();
+    in-out property <bool> confirm-history;
+    in property <string> journal-summary;
     callback open-mark(int);
     callback library-shelf-filter(int);
     callback library-sort(int);
@@ -268,6 +287,7 @@ export component AppWindow inherits Window {
             else if root.screen==6 {root.nav(3);}
             else if root.screen==7 {root.backup-decision(false);}
             else if root.screen==8 {root.export-decision(false);}
+            else if root.screen==9 {root.cloud-leave();}
         }
         next-page => { root.reader-next-page(); }
         previous-page => { root.reader-prev-page(); }
@@ -510,7 +530,7 @@ export component AppWindow inherits Window {
                             color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                         }
                         Text {
-                            text: "Ставится рядом с рабочей «Тушью», данные не пересекаются. Аккаунты и синхронизация появятся в следующих партиях переноса.";
+                            text: "Ставится рядом с рабочей «Тушью», данные не пересекаются. Облачная копия необязательна и открывается вручную.";
                             color: InkTheme.muted; font-size: 13px; wrap: word-wrap;
                         }
                     }
@@ -520,7 +540,9 @@ export component AppWindow inherits Window {
                     Btn { label: "Закладки"; clicked => { root.show-marks(false); } }
                     Btn { label: "Заметки"; clicked => { root.show-marks(true); } }
                 }
+                Text { text:root.journal-summary; wrap:word-wrap; color:InkTheme.secondary; }
                 Btn { label:"История чтения"; clicked => {root.show-history();} }
+                Btn { label: "Аккаунт и облачная копия"; clicked => { root.cloud-enter(); } }
                 Btn { label: "Экспорт резервной копии"; clicked => { root.prepare-export(); } }
                 if root.export-status != "": Text { text: root.export-status; wrap: word-wrap; color: InkTheme.caption; }
                 Btn { label: "Тема: " + ["Чёрная","Серая","Белая"][root.theme-index]; clicked => {root.change-theme();} }
@@ -545,6 +567,38 @@ export component AppWindow inherits Window {
             }
         }
 
+        if root.screen == 9: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 9px;
+                Btn {label:"‹ Ещё";clicked=>{root.cloud-leave();}}
+                Text { text:"Аккаунт и облако"; color:InkTheme.ink;font-size:23px;font-weight:700; }
+                Text { text:root.cloud-status;wrap:word-wrap;color:InkTheme.caption; }
+                if !root.cloud-logged && !root.cloud-busy: VerticalLayout {
+                    spacing:6px;
+                    Text { text:"Вход в твой Supabase. Данные не отправляются, пока ты не нажмёшь кнопку. Для нового сеанса ввод нужен снова.";wrap:word-wrap;color:InkTheme.secondary; }
+                    LineEdit {placeholder-text:"Адрес https://…supabase.co";text<=>root.cloud-origin;}
+                    LineEdit {placeholder-text:"Публичный ключ sb_publishable_…";text<=>root.cloud-key;}
+                    LineEdit {placeholder-text:"Электронная почта";text<=>root.cloud-email;}
+                    LineEdit {placeholder-text:"Пароль";text<=>root.cloud-password; input-type:password;}
+                    Btn {label:"Войти";primary:true;clicked=>{root.cloud-auth(false);}}
+                    Btn {label:root.cloud-signup-confirm ? "Подтвердить создание аккаунта" : "Зарегистрироваться";
+                        clicked=>{ if root.cloud-signup-confirm {root.cloud-auth(true);} else {root.cloud-signup-confirm=true;} }}
+                    if root.cloud-signup-confirm:Btn{label:"Не создавать";clicked=>{root.cloud-signup-confirm=false;}}
+                }
+                if root.cloud-logged:Text{text:root.cloud-binding;wrap:word-wrap;color:InkTheme.caption;}
+                if root.cloud-can-bind && !root.cloud-busy:Btn{label:"Привязать библиотеку к этому аккаунту";clicked=>{root.cloud-bind();}}
+                if root.cloud-bound && !root.cloud-busy:Btn{label:"Прочитать облако и сравнить";primary:true;clicked=>{root.cloud-read();}}
+                if root.cloud-review:VerticalLayout {
+                    spacing:7px;
+                    Text{text:root.cloud-summary;wrap:word-wrap;color:InkTheme.copy;}
+                    Btn{label:"Применить только на этом устройстве";clicked=>{root.cloud-decide(1);}}
+                    Btn{label:"Отправить показанные данные в облако";clicked=>{root.cloud-decide(2);}}
+                    Btn{label:"Не менять ничего";clicked=>{root.cloud-decide(0);}}
+                }
+                if root.cloud-logged && !root.cloud-busy:Btn{label:"Завершить сеанс на этом устройстве";clicked=>{root.cloud-logout();}}
+            }
+        }
         if root.screen == 8: VerticalLayout {
             spacing: 10px;
             Text { text: "Экспорт данных"; color: InkTheme.ink; font-size: 24px; }
@@ -574,6 +628,10 @@ export component AppWindow inherits Window {
             spacing: 8px;
             Btn { label: "‹ Ещё"; clicked => { root.nav(3); } }
             Text { text: root.marks-title; color: InkTheme.ink; font-size: 24px; }
+            if root.marks-title == "История чтения" && root.marks-list.length > 0: Btn {
+                label: root.confirm-history ? "Подтвердить очистку истории" : "Очистить историю";
+                clicked => { if root.confirm-history {root.clear-history();} else {root.confirm-history=true;} }
+            }
             if root.marks-list.length == 0: Text { text: "Пока пусто."; color: InkTheme.hint; }
             ScrollView {
                 vertical-stretch: 1;

@@ -1,9 +1,13 @@
 mod api;
 mod backup_export;
 mod catalog_cache;
+mod cloud_merge;
+mod cloud_transport;
+mod cloud_ui;
 #[cfg(target_os = "android")]
 mod import_android;
 mod legacy_backup;
+mod reading_journal;
 mod store;
 
 enum ImportInput {
@@ -28,6 +32,7 @@ slint::include_modules!();
 type PixBuf = SharedPixelBuffer<Rgb8Pixel>;
 
 enum Msg {
+    Cloud(cloud_ui::Outcome),
     ImportDone(ImportResult),
     ExportDone(Result<String, String>),
     Catalog {
@@ -117,6 +122,9 @@ struct ReaderCtx {
     ratios: Vec<f32>,
     // Decoded textures exist only for the visible pages and their neighbours.
     sources: Vec<(Arc<PageSource>, usize)>,
+    logical_pages: Vec<i32>,
+    source_count: i32,
+    journal_positioned: bool,
     live: HashSet<usize>,
     failed_tiles: HashSet<usize>,
     decoding: bool,
@@ -126,6 +134,7 @@ struct ReaderCtx {
 }
 
 struct Core {
+    cloud: cloud_ui::Cloud,
     state: State,
     tx: Sender<Msg>,
     background: bool,
@@ -162,6 +171,7 @@ struct Core {
     detail_from: i32,
     reader: Option<ReaderCtx>,
     reader_generation: u64,
+    session: reading_journal::ReadingSession,
     cover_cache: HashMap<String, PixBuf>,
     catalog_model: Rc<VecModel<MangaItem>>,
     home_model: Rc<VecModel<MangaItem>>,
@@ -428,6 +438,7 @@ fn refresh_more(core: &Core, ui: &AppWindow) {
     );
     ui.set_auto_next(core.state.auto_next);
     ui.set_right_to_left(core.state.right_to_left);
+    ui.set_journal_summary(core.state.journal.summary(store::now_ms()).into());
     ui.set_incognito(core.state.incognito);
     ui.set_theme_index(core.state.theme_index.min(2) as i32);
 }
@@ -645,6 +656,12 @@ fn open_reader(
         .map_or(0.0, |p| p.within_page);
     let cancel = Arc::new(AtomicBool::new(false));
 
+    if core.reader.is_none() {
+        core.session.begin(core.state.incognito);
+    } else {
+        core.session.suspend();
+        core.session.private_if(core.state.incognito);
+    }
     core.reader = Some(ReaderCtx {
         manga: manga.clone(),
         chapters,
@@ -655,6 +672,9 @@ fn open_reader(
         cancel: cancel.clone(),
         ratios: Vec::new(),
         sources: Vec::new(),
+        logical_pages: vec![],
+        source_count: 0,
+        journal_positioned: false,
         live: HashSet::new(),
         failed_tiles: HashSet::new(),
         decoding: false,
@@ -856,7 +876,11 @@ fn current_mark(core: &Core, ui: &AppWindow) -> Option<store::Mark> {
 }
 
 fn reader_save_progress(core: &mut Core, ui: &AppWindow) {
-    if let Some(r) = &core.reader {
+    core.session.private_if(core.state.incognito);
+    if core.session.is_private() {
+        return;
+    }
+    if let Some(r) = &mut core.reader {
         if r.ratios.is_empty() || r.restore_pending {
             return;
         }
@@ -870,18 +894,28 @@ fn reader_save_progress(core: &mut Core, ui: &AppWindow) {
                     ui.get_reader_strip_width(),
                 )
             };
-            let old = core.state.progress.get(&r.manga.id);
-            let count = ui.get_reader_pages_count();
-            if old.is_some_and(|p| {
-                p.chapter_id == chapter.id
-                    && p.page == page
-                    && p.pages == count
-                    && (p.within_page - fraction).abs() < 0.001
-            }) {
+            if page < 0 || !r.live.contains(&(page as usize)) {
                 return;
             }
+            let old = core.state.progress.get(&r.manga.id);
+            let count = ui.get_reader_pages_count();
+            if r.journal_positioned
+                && old.is_some_and(|p| {
+                    p.chapter_id == chapter.id
+                        && p.page == page
+                        && p.pages == count
+                        && (p.within_page - fraction).abs() < 0.001
+                })
+            {
+                return;
+            }
+            r.journal_positioned = true;
             core.state
                 .set_progress(&r.manga, chapter, page, fraction, count);
+            if let Some(p) = core.state.progress.get(&r.manga.id) {
+                core.session
+                    .position(&mut core.state.journal, p, core.state.incognito);
+            }
             core.state.save();
         }
     }
@@ -895,9 +929,16 @@ fn reader_next_chapter(core: &mut Core, ui: &AppWindow, auto: bool) {
     if auto && !r.all_pages_valid {
         return;
     }
-    if r.all_pages_valid && !core.state.incognito {
+    if r.all_pages_valid && !core.state.incognito && !core.session.is_private() {
         if let Some(current) = chapters.get(idx) {
-            core.state.read_chapters.insert(current.id.clone());
+            if core.state.read_chapters.insert(current.id.clone()) {
+                core.session.completed(
+                    &mut core.state.journal,
+                    &current.id,
+                    store::now_ms(),
+                    false,
+                );
+            }
             core.state.save();
         }
     }
@@ -915,6 +956,10 @@ fn reader_next_chapter(core: &mut Core, ui: &AppWindow, auto: bool) {
 
 fn close_reader(core: &mut Core, ui: &AppWindow) {
     reader_save_progress(core, ui);
+    core.session.suspend();
+    if !core.session.is_private() {
+        core.state.save();
+    }
     if let Some(r) = core.reader.take() {
         r.cancel.store(true, Ordering::Release);
     }
@@ -929,6 +974,7 @@ fn tick_reader(core: &mut Core, ui: &AppWindow, now: std::time::Instant) {
     let elapsed = now.saturating_duration_since(core.last_tick);
     core.last_tick = now;
     if core.background || ui.get_screen() != 5 {
+        core.session.suspend();
         return;
     }
     if core.sleep_until.is_some_and(|t| now >= t) {
@@ -938,11 +984,32 @@ fn tick_reader(core: &mut Core, ui: &AppWindow, now: std::time::Instant) {
     }
     let elapsed = elapsed.min(std::time::Duration::from_millis(500));
     if core.reader.as_ref().is_some_and(|r| !r.live.is_empty()) {
-        if !core.state.incognito {
-            core.state.reading_millis = core
-                .state
-                .reading_millis
-                .saturating_add(elapsed.as_millis() as u64);
+        let wall = store::now_ms();
+        let private = core.state.incognito;
+        let r = core.reader.as_ref().unwrap();
+        let tile = if ui.get_reader_mode() == 0 {
+            ui.get_reader_page()
+        } else {
+            strip_anchor(
+                &r.ratios,
+                -ui.get_reader_scroll_y(),
+                ui.get_reader_strip_width(),
+            )
+            .0
+        };
+        if tile >= 0 && r.live.contains(&(tile as usize)) {
+            let ms = core
+                .session
+                .tick(&mut core.state.journal, now, wall, private);
+            core.state.reading_millis = core.state.reading_millis.saturating_add(ms);
+            if let (Some(ch), Some(&page)) =
+                (r.chapters.get(r.idx), r.logical_pages.get(tile as usize))
+            {
+                core.session
+                    .page(&mut core.state.journal, &ch.id, page, wall, private);
+            }
+        } else {
+            core.session.suspend();
         }
         if core.auto_scroll && ui.get_reader_mode() == 1 && !ui.get_reader_tools() {
             let bottom = (ui.get_reader_viewport_h() - ui.get_reader_visible_h()).max(0.);
@@ -960,6 +1027,8 @@ fn tick_reader(core: &mut Core, ui: &AppWindow, now: std::time::Instant) {
                 core.state.save();
             }
         }
+    } else {
+        core.session.suspend();
     }
 }
 fn enqueue_download(core: &mut Core, manga: Manga, chapter: Chapter) -> bool {
@@ -1082,6 +1151,7 @@ fn write_download(
 
 fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
     match msg {
+        Msg::Cloud(cloud) => cloud_ui::receive(core, ui, cloud),
         Msg::ExportDone(result) => {
             core.exporting = false;
             ui.set_export_status(
@@ -1337,12 +1407,14 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
             let first_ratio = ratios.first().copied().unwrap_or(0.);
             for (i, ratio) in ratios.into_iter().enumerate() {
                 r.sources.push((source.clone(), i));
+                r.logical_pages.push(r.source_count);
                 r.ratios.push(ratio);
                 core.pages_model.push(PageItem {
                     img: Image::default(),
                     ratio,
                 });
             }
+            r.source_count += 1;
             ui.set_reader_pages_count(r.ratios.len() as i32);
             if first {
                 if !r.auto_checked && !r.user_toggled_mode && first_ratio > 2.2 {
@@ -1503,9 +1575,11 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
     ui.set_chapters(ModelRc::from(chapters_model.clone()));
     ui.set_pages(ModelRc::from(pages_model.clone()));
 
-    let state = State::load();
+    let mut state = State::load();
+    state.journal.seed_history(&state.progress);
     ui.set_catalog_source(source_idx(&state.source));
     let core = Rc::new(RefCell::new(Core {
+        cloud: Default::default(),
         state,
         tx,
         background: false,
@@ -1542,6 +1616,7 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         detail_from: 0,
         reader: None,
         reader_generation: 0,
+        session: Default::default(),
         cover_cache: HashMap::new(),
         catalog_model,
         home_model,
@@ -1634,6 +1709,27 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         }};
     }
 
+    callback!(on_cloud_bind, |core, ui| {
+        cloud_ui::bind(&mut core, ui);
+    });
+    callback!(on_cloud_enter, |core, ui| {
+        cloud_ui::enter(&mut core, ui);
+    });
+    callback!(on_cloud_leave, |core, ui| {
+        cloud_ui::leave(&mut core, ui);
+    });
+    callback!(on_cloud_logout, |core, ui| {
+        cloud_ui::logout(&mut core, ui);
+    });
+    callback!(on_cloud_auth, |core, ui, register| {
+        cloud_ui::auth(&mut core, ui, register);
+    });
+    callback!(on_cloud_read, |core, ui| {
+        cloud_ui::read(&mut core, ui);
+    });
+    callback!(on_cloud_decide, |core, ui, direction| {
+        cloud_ui::decide(&mut core, ui, direction);
+    });
     callback!(on_nav, |core, ui, tab| {
         ui.set_screen(tab);
         match tab {
@@ -1709,6 +1805,8 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
     });
     callback!(on_toggle_incognito, |core, ui| {
         core.state.incognito = !core.state.incognito;
+        let private = core.state.incognito;
+        core.session.private_if(private);
         core.state.save();
         refresh_more(&core, ui);
     });
@@ -1750,9 +1848,8 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         }
     });
     callback!(on_show_history, |core, ui| {
-        let mut history: Vec<_> = core.state.progress.values().cloned().collect();
-        history.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
-        history.truncate(200);
+        ui.set_confirm_history(false);
+        let history = core.state.journal.history().to_vec();
         core.mark_items = history
             .into_iter()
             .map(|p| {
@@ -1793,6 +1890,27 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         ui.set_marks_list(ModelRc::new(VecModel::from(labels)));
         ui.set_marks_title("История чтения".into());
         ui.set_screen(6);
+    });
+    callback!(on_clear_history, |core, ui| {
+        if ui.get_screen() != 6
+            || !ui.get_confirm_history()
+            || ui.get_marks_title().as_str() != "История чтения"
+        {
+            return;
+        }
+        let mut next = core.state.clone();
+        next.journal.clear_history();
+        if let Err(e) = next.save_checked() {
+            ui.set_confirm_history(false);
+            ui.set_marks_title(format!("Не удалось очистить историю: {e}").into());
+            return;
+        }
+        core.state = next;
+        core.mark_items.clear();
+        ui.set_marks_list(ModelRc::new(VecModel::from(
+            Vec::<slint::SharedString>::new(),
+        )));
+        ui.set_confirm_history(false);
     });
     callback!(on_show_marks, |core, ui, notes| {
         core.mark_items = if notes {
@@ -2123,8 +2241,18 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                     .as_ref()
                     .and_then(|r| r.chapters.get(r.idx))
                     .map(|ch| ch.id.clone());
-                if let Some(id) = current_id.filter(|_| !core.state.incognito) {
-                    core.state.read_chapters.insert(id);
+                if let Some(id) =
+                    current_id.filter(|_| !core.state.incognito && !core.session.is_private())
+                {
+                    if core.state.read_chapters.insert(id.clone()) {
+                        let core = &mut *core;
+                        core.session.completed(
+                            &mut core.state.journal,
+                            &id,
+                            store::now_ms(),
+                            false,
+                        );
+                    }
                     core.state.save();
                 }
                 ui.set_reader_status("Глава прочитана. Следующая — кнопкой «Глава →».".into());
@@ -2364,6 +2492,7 @@ fn android_main(app: slint::android::AndroidApp) {
                     reader_save_progress(&mut core, &ui);
                     core.state.save();
                 }
+                core.session.suspend();
                 core.background = true;
             }
             PollEvent::Main(MainEvent::Resume { .. }) => {

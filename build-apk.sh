@@ -20,8 +20,9 @@ export ANDROID_JAR="$TOOLCHAIN/sdk/platforms/android-34/android.jar"
 cargo build --release --target aarch64-linux-android --lib
 mkdir -p build/apk/lib/arm64-v8a signing
 cp target/aarch64-linux-android/release/libtush.so build/apk/lib/arm64-v8a/
+"$BT/aapt2" compile --dir android/res -o build/scroll-resources.zip
 "$BT/aapt2" link -I "$TOOLCHAIN/sdk/platforms/android-34/android.jar" \
-  --manifest android/AndroidManifest.xml -o build/unsigned.apk
+  --manifest android/AndroidManifest.xml -o build/unsigned.apk build/scroll-resources.zip
 (cd build/apk && zip -q ../unsigned.apk lib/arm64-v8a/libtush.so)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 # Пароль подписи не в скрипте: signing/password.txt (chmod 600, не отправлять).
