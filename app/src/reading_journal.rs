@@ -132,6 +132,52 @@ impl ReadingJournal {
         last7.reverse();
         format!("За последние 7 дней\n{}", last7.join("\n"))
     }
+    /// Столбики недели для графика: (подпись дня, страницы, минуты),
+    /// от старого дня к сегодняшнему, пустые дни включены.
+    pub fn week_bars(&self, wall: i64) -> Vec<(String, u64, u64)> {
+        let Some(today) = local_day(wall) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut d = Some(today);
+        for _ in 0..7 {
+            let Some(day) = d else { break };
+            let x = self.days.get(&day);
+            out.push((
+                day.format("%d.%m").to_string(),
+                x.map_or(0, |v| v.pages),
+                x.map_or(0, |v| v.active_ms) / 60000,
+            ));
+            d = day.pred_opt();
+        }
+        out.reverse();
+        out
+    }
+
+    /// Серия дней подряд с чтением (сегодня без чтения серию не рвёт).
+    pub fn streak_days(&self, wall: i64) -> u64 {
+        let Some(today) = local_day(wall) else {
+            return 0;
+        };
+        let mut streak = 0u64;
+        let mut d = Some(today);
+        let mut first = true;
+        while let Some(day) = d {
+            let active = self
+                .days
+                .get(&day)
+                .is_some_and(|v| v.pages > 0 || v.active_ms > 0);
+            if active {
+                streak += 1;
+            } else if !first {
+                break;
+            }
+            first = false;
+            d = day.pred_opt();
+        }
+        streak
+    }
+
     fn add_time(&mut self, day: NaiveDate, ms: u64) {
         if ms > 0 {
             let x = self.days.entry(day).or_default();
@@ -432,5 +478,26 @@ mod tests {
         assert_eq!(j.days.values().map(|d| d.pages).sum::<u64>(), 1);
         s.page(&mut j, "ch", 3, day_2, false);
         assert_eq!(j.days.values().map(|d| d.pages).sum::<u64>(), 2);
+    }
+    #[test]
+    fn week_bars_and_streak() {
+        let mut j = ReadingJournal::default();
+        let mut sess = ReadingSession::default();
+        // Полдень сегодня: минус сутки гарантированно вчерашний день.
+        let today = Local::now().date_naive();
+        let now = Local
+            .from_local_datetime(&today.and_hms_opt(12, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        sess.page(&mut j, "ch", 1, now, false);
+        sess.page(&mut j, "ch", 2, now - 86_400_000, false);
+        let bars = j.week_bars(now);
+        assert_eq!(bars.len(), 7);
+        assert_eq!(bars[6].1, 1);
+        assert_eq!(bars[5].1, 1);
+        assert_eq!(bars[0].1, 0);
+        assert_eq!(j.streak_days(now), 2);
+        assert_eq!(ReadingJournal::default().streak_days(now), 0);
     }
 }

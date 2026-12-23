@@ -1,5 +1,6 @@
-//! Separate opt-in account UI. No token, password, remote state or managed key
-//! is written to app settings, the journal, logs or backups. No startup request.
+//! Account UI. Пароль не хранится; refresh-токен сессии лежит в приватном
+//! файле приложения (cloud-session.json, 0600), чтобы вход переживал
+//! перезапуск. В бэкапы и облако токен не попадает.
 use super::{
     backup_export, cloud_merge,
     cloud_transport::{Client, PublicConfig, RemoteSnapshot, Session},
@@ -19,23 +20,78 @@ pub(super) trait Account: Send + Sync {
 }
 struct Live {
     origin: String,
+    user_id: String,
+    key: String,
+    email: String,
     client: Client,
-    session: Session,
+    session: std::sync::Mutex<Session>,
+}
+
+impl Live {
+    /// Access-токен мог истечь в долгой сессии: при Auth один раз
+    /// обновляем сессию refresh-токеном и повторяем запрос.
+    fn with_refresh<T>(
+        &self,
+        op: impl Fn(&Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let session = self.session.lock().unwrap().clone();
+        match op(&session) {
+            Err(e) if e.contains("сессия истекла") || e.contains("Вход не подтверждён") => {
+                let fresh = self
+                    .client
+                    .refresh(session.refresh_token())
+                    .map_err(|e| e.to_string())?;
+                persist_session(&self.origin, &self.key, &self.email, &fresh);
+                *self.session.lock().unwrap() = fresh.clone();
+                op(&fresh)
+            }
+            other => other,
+        }
+    }
+}
+
+fn session_file() -> std::path::PathBuf {
+    store::data_dir().join("cloud-session.json")
+}
+
+fn persist_session(origin: &str, key: &str, email: &str, session: &Session) {
+    if session.refresh_token().is_empty() {
+        return;
+    }
+    let value = json!({
+        "origin": origin,
+        "key": key,
+        "email": email,
+        "refresh": session.refresh_token(),
+    });
+    let path = session_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&path, value.to_string()).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+fn forget_session() {
+    let _ = std::fs::remove_file(session_file());
 }
 impl Account for Live {
     fn origin(&self) -> &str {
         &self.origin
     }
     fn id(&self) -> &str {
-        self.session.user_id()
+        &self.user_id
     }
     fn pull(&self) -> Result<RemoteSnapshot, String> {
-        self.client.pull(&self.session).map_err(|e| e.to_string())
+        self.with_refresh(|s| self.client.pull(s).map_err(|e| e.to_string()))
     }
     fn write(&self, base: &RemoteSnapshot, next: &Value) -> Result<(), String> {
-        self.client
-            .save(&self.session, base, next)
-            .map_err(|e| e.to_string())
+        self.with_refresh(|s| self.client.save(s, base, next).map_err(|e| e.to_string()))
     }
 }
 enum ResultKind {
@@ -61,6 +117,68 @@ pub(super) struct Cloud {
     busy: Busy,
     account: Option<Arc<dyn Account>>,
     review: Option<Review>,
+    auto_sync: bool,
+    /// Авто-push: штамп state.json после последней синхронизации и
+    /// момент последнего изменения (дебаунс 5 c).
+    state_stamp: Option<(u64, i64)>,
+    dirty_since: Option<std::time::Instant>,
+    auto_inflight: bool,
+}
+
+fn current_stamp() -> Option<(u64, i64)> {
+    let meta = std::fs::metadata(store::data_dir().join("state.json")).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    Some((meta.len(), mtime))
+}
+
+/// Авто-push в облако: изменения state.json после привязки аккаунта
+/// уходят сами через 5 c тишины (то же слияние, что автосинк при
+/// запуске; конфликт сервер отклонит, локальные данные не теряются).
+/// Вызывается из UI-таймера; сама проверка — дешёвый stat файла.
+pub(super) fn tick_auto_push(core: &mut Core, ui: &AppWindow) {
+    if !core.state.auto_cloud_push
+        || core.cloud.busy != Busy::Idle
+        || core.cloud.auto_inflight
+        || core.cloud.review.is_some()
+    {
+        return;
+    }
+    let Some(account) = core.cloud.account.clone() else {
+        return;
+    };
+    if !bound(core, account.as_ref()) {
+        return;
+    }
+    let Some(stamp) = current_stamp() else { return };
+    match core.cloud.state_stamp {
+        None => {
+            core.cloud.state_stamp = Some(stamp);
+            return;
+        }
+        Some(prev) if prev != stamp => {
+            core.cloud.state_stamp = Some(stamp);
+            core.cloud.dirty_since = Some(std::time::Instant::now());
+            return;
+        }
+        _ => {}
+    }
+    let Some(since) = core.cloud.dirty_since else {
+        return;
+    };
+    if since.elapsed() < std::time::Duration::from_secs(5) {
+        return;
+    }
+    core.cloud.dirty_since = None;
+    core.cloud.auto_sync = true;
+    core.cloud.auto_inflight = true;
+    begin(core, ui, Busy::Read, move || {
+        account.pull().map(ResultKind::Pulled)
+    });
 }
 struct Review {
     remote: RemoteSnapshot,
@@ -139,6 +257,28 @@ pub(super) fn bind(core: &mut Core, ui: &AppWindow) {
     }
     set_idle(core, ui);
 }
+/// Сброс привязки: выход из ловушки «привязал не тот аккаунт». Данные на
+/// устройстве и в облаке не трогаем, только разрешаем привязать заново.
+pub(super) fn unbind(core: &mut Core, ui: &AppWindow) {
+    if core.cloud.busy != Busy::Idle || core.state.cloud_scope.is_none() {
+        return;
+    }
+    let mut next = core.state.clone();
+    next.cloud_scope = None;
+    match next.save_checked() {
+        Ok(()) => {
+            core.state = next;
+            core.cloud.auto_sync = false;
+            core.cloud.state_stamp = None;
+            core.cloud.dirty_since = None;
+            ui.set_cloud_status(
+                "Библиотека отвязана. Данные на устройстве и в облаке не изменены; теперь можно привязать другой аккаунт.".into(),
+            );
+        }
+        Err(e) => ui.set_cloud_status(format!("Отвязка не сохранена: {e}").into()),
+    }
+    set_idle(core, ui);
+}
 fn set_idle(core: &mut Core, ui: &AppWindow) {
     core.cloud.busy = Busy::Idle;
     ui.set_cloud_busy(false);
@@ -147,6 +287,7 @@ fn set_idle(core: &mut Core, ui: &AppWindow) {
     let active = core.cloud.account.as_deref();
     ui.set_cloud_bound(active.is_some_and(|a| bound(core, a)));
     ui.set_cloud_can_bind(active.is_some() && core.state.cloud_scope.is_none());
+    ui.set_cloud_has_scope(core.state.cloud_scope.is_some());
     let binding=active.map_or_else(String::new,|a|{
         let scope=a.scope();
         match &core.state.cloud_scope{
@@ -181,20 +322,142 @@ pub(super) fn receive(core: &mut Core, ui: &AppWindow, msg: Outcome) {
     if core.cloud.generation != msg.gen || core.cloud.busy == Busy::Idle {
         return;
     }
-    let result=match msg.result{
-      Ok(ResultKind::Signed(account))=>{core.cloud.account=Some(account);Ok("Вход выполнен. Результат остаётся в памяти; чтение облака ещё не началось.".to_owned())}
-      Ok(ResultKind::Registered)=>Ok("Запрос регистрации принят. Проверь почту, если проект требует подтверждение, затем войди вручную.".into()),
-      Ok(ResultKind::Pulled(snapshot))=>core.cloud.account.as_ref().ok_or("Сеанс завершён".to_owned()).and_then(|a|Review::new(snapshot,&core.state,a.id())).map(|plan|{ui.set_cloud_summary(plan.description.clone().into());core.cloud.review=Some(plan);"Снимок прочитан, ничего ещё не изменено.".into()}),
-      Ok(ResultKind::Written)=>Ok("Облако подтвердило запись. На этом устройстве ничего не менялось.".into()),
-      Err(e)=>Err(e)
+    let mut auto_pull = false;
+    let result = match msg.result {
+        Ok(ResultKind::Signed(account)) => {
+            let bound_ok = bound(core, account.as_ref());
+            core.cloud.account = Some(account);
+            auto_pull = core.cloud.auto_sync && bound_ok;
+            if core.cloud.auto_sync && !bound_ok {
+                core.cloud.auto_sync = false;
+            }
+            Ok("Вход выполнен, сессия сохранена на устройстве.".to_owned())
+        }
+        Ok(ResultKind::Registered) => Ok(
+            "Запрос регистрации принят. Проверь почту, если проект требует подтверждение, затем войди вручную."
+                .into(),
+        ),
+        Ok(ResultKind::Pulled(snapshot)) => {
+            let account = core.cloud.account.clone();
+            match account
+                .as_ref()
+                .ok_or_else(|| "Сеанс завершён".to_owned())
+                .and_then(|a| Review::new(snapshot, &core.state, a.id()))
+            {
+                Ok(plan) if core.cloud.auto_sync => {
+                    core.cloud.auto_sync = false;
+                    // Автосинхронизация: объединяем в обе стороны без экрана сравнения.
+                    // Слияние — то же overlay/preview, что и вручную; конфликт версий
+                    // сервер отклонит, локальные данные при этом не теряются.
+                    let applied = plan
+                        .incoming
+                        .apply(&core.state)
+                        .and_then(|s| s.save_checked().map(|_| s));
+                    match applied {
+                        Ok(next) => {
+                            core.state = next;
+                            super::refresh_home(core, ui);
+                            super::refresh_library(core, ui);
+                            super::refresh_more(core, ui);
+                            let need_write = plan
+                                .remote
+                                .state
+                                .as_ref()
+                                .map_or(true, |remote| remote != &plan.outgoing);
+                            if need_write {
+                                if let Some(account) = account {
+                                    let remote = plan.remote.clone();
+                                    let outgoing = plan.outgoing.clone();
+                                    set_idle(core, ui);
+                                    begin(core, ui, Busy::Write, move || {
+                                        account
+                                            .write(&remote, &outgoing)
+                                            .map(|_| ResultKind::Written)
+                                    });
+                                    ui.set_cloud_status(
+                                        "Синхронизировано с облаком.".into(),
+                                    );
+                                    return;
+                                }
+                            }
+                            Ok("Синхронизировано с облаком.".into())
+                        }
+                        Err(e) => Err(format!("Автосинхронизация не применена: {e}")),
+                    }
+                }
+                Ok(plan) => {
+                    ui.set_cloud_summary(plan.description.clone().into());
+                    core.cloud.review = Some(plan);
+                    Ok("Снимок прочитан, ничего ещё не изменено.".into())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Ok(ResultKind::Written) => {
+            Ok("Облако подтвердило запись.".into())
+        }
+        Err(e) => Err(e),
     };
+    if core.cloud.auto_inflight && !auto_pull {
+        // Автосинк/авто-push завершён (успех или ошибка): новый штамп —
+        // база, повторная попытка только после следующего изменения,
+        // чтобы на плохой связи не было цикла запросов.
+        core.cloud.auto_inflight = false;
+        core.cloud.state_stamp = current_stamp();
+        core.cloud.dirty_since = None;
+    }
     set_idle(core, ui);
     ui.set_cloud_status(
         result
             .unwrap_or_else(|e| format!("Не завершено: {e}"))
             .into(),
     );
+    if auto_pull {
+        if let Some(account) = core.cloud.account.clone() {
+            core.cloud.auto_inflight = true;
+            begin(core, ui, Busy::Read, move || {
+                account.pull().map(ResultKind::Pulled)
+            });
+        }
+    }
 }
+
+/// Восстановление сессии при запуске: refresh-токен из приватного файла,
+/// затем автосинхронизация привязанного аккаунта. Без файла — ничего.
+pub(super) fn restore_session(core: &mut Core, ui: &AppWindow) {
+    if core.cloud.busy != Busy::Idle || core.cloud.account.is_some() {
+        return;
+    }
+    let Ok(raw) = std::fs::read(session_file()) else { return };
+    let Ok(value) = serde_json::from_slice::<Value>(&raw) else { return };
+    let origin = value["origin"].as_str().unwrap_or("").to_string();
+    let key = value["key"].as_str().unwrap_or("").to_string();
+    let email = value["email"].as_str().unwrap_or("").to_string();
+    let refresh = value["refresh"].as_str().unwrap_or("").to_string();
+    if refresh.is_empty() {
+        return;
+    }
+    let Ok(cfg) = PublicConfig::new(&origin, &key) else { return };
+    ui.set_cloud_origin(origin.clone().into());
+    ui.set_cloud_key(key.clone().into());
+    ui.set_cloud_email(email.clone().into());
+    core.cloud.auto_sync = true;
+    begin(core, ui, Busy::Read, move || {
+        let client = Client::new(cfg);
+        let session = client.refresh(&refresh).map_err(|e| e.to_string())?;
+        persist_session(&origin, &key, &email, &session);
+        let user_id = session.user_id().to_string();
+        Ok(ResultKind::Signed(Arc::new(Live {
+            client,
+            session: std::sync::Mutex::new(session),
+            user_id,
+            key,
+            email,
+            origin,
+        })))
+    });
+}
+
 pub(super) fn enter(core: &mut Core, ui: &AppWindow) {
     if core.cloud.busy != Busy::Idle {
         return;
@@ -222,13 +485,18 @@ pub(super) fn logout(core: &mut Core, ui: &AppWindow) {
     }
     core.cloud.generation = core.cloud.generation.wrapping_add(1);
     core.cloud.account = None;
+    core.cloud.auto_sync = false;
+    core.cloud.state_stamp = None;
+    core.cloud.dirty_since = None;
+    core.cloud.auto_inflight = false;
+    forget_session();
     discard(core, ui);
     set_idle(core, ui);
     ui.set_cloud_password("".into());
     ui.set_cloud_signup_confirm(false);
     ui.set_cloud_email("".into());
     ui.set_cloud_status(
-        "Локальный сеанс закрыт, ключ доступа удалён из приложения. Библиотека сохранена.".into(),
+        "Сеанс закрыт, сохранённая сессия удалена с устройства. Библиотека сохранена.".into(),
     );
 }
 pub(super) fn auth(core: &mut Core, ui: &AppWindow, register: bool) {
@@ -243,13 +511,14 @@ pub(super) fn auth(core: &mut Core, ui: &AppWindow, register: bool) {
         .trim()
         .trim_end_matches('/')
         .to_owned();
-    let cfg = match PublicConfig::new(ui.get_cloud_origin().as_str(), ui.get_cloud_key().as_str()) {
+    let cfg = match PublicConfig::new(&origin, ui.get_cloud_key().as_str()) {
         Ok(c) => c,
         Err(e) => {
             ui.set_cloud_status(e.to_string().into());
             return;
         }
     };
+    let key_for_persist = cfg.key().to_string();
     let email = ui.get_cloud_email().trim().to_owned();
     let password = ui.get_cloud_password().to_string();
     ui.set_cloud_password("".into());
@@ -277,9 +546,14 @@ pub(super) fn auth(core: &mut Core, ui: &AppWindow, register: bool) {
                 let session = client
                     .sign_in(&email, &password)
                     .map_err(|e| e.to_string())?;
+                persist_session(&origin, &key_for_persist, &email, &session);
+                let user_id = session.user_id().to_string();
                 Ok(ResultKind::Signed(Arc::new(Live {
                     client,
-                    session,
+                    session: std::sync::Mutex::new(session),
+                    user_id,
+                    key: key_for_persist,
+                    email,
                     origin,
                 })))
             }
@@ -341,6 +615,9 @@ pub(super) fn decide(core: &mut Core, ui: &AppWindow, direction: i32) {
         {
             Ok(s) => {
                 core.state = s;
+                super::refresh_home(core, ui);
+                super::refresh_library(core, ui);
+                super::refresh_more(core, ui);
                 ui.set_cloud_status("Объединено и сохранено только на этом устройстве. В облако ничего не отправлено.".into());
             }
             Err(e) => ui.set_cloud_status(format!("Локальные данные не подтверждены: {e}").into()),

@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.maxim.tush.rust"
-    android:versionCode="1"
-    android:versionName="0.1.0">
+    android:versionCode="8"
+    android:versionName="0.7.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <application android:label="Тушь Rust" android:hasCode="false"
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="Scroll" android:hasCode="true"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
         android:extractNativeLibs="true" android:allowBackup="false"
         android:fullBackupContent="false" android:dataExtractionRules="@xml/private_extraction_rules">
         <activity android:name="android.app.NativeActivity"
@@ -47,5 +50,20 @@
                 <data android:mimeType="image/gif" />
             </intent-filter>
         </activity>
+        <activity android:name="com.maxim.tush.rust.PickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name="com.maxim.tush.rust.InstallReceiver"
+            android:exported="false" />
+        <receiver android:name="com.maxim.tush.rust.ContinueWidget"
+            android:exported="true"
+            android:label="Scroll: продолжить чтение">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/widget_continue_info" />
+        </receiver>
     </application>
 </manifest>

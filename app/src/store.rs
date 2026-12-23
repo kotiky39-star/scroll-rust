@@ -128,6 +128,49 @@ pub struct State {
     pub source: String,
     pub reader_mode: String, // paged | strip
     pub auto_next: bool,
+    #[serde(default = "default_true")]
+    pub volume_keys: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_next: bool,
+    #[serde(default)]
+    pub search_history: Vec<String>,
+    /// Порядок глав в карточке: false — с первой, true — сначала новые.
+    #[serde(default)]
+    pub chapters_new_first: bool,
+    /// Язык глав: 0 — RU+EN, 1 — только RU, 2 — только EN.
+    #[serde(default)]
+    pub chapter_lang: u8,
+    /// Предпочитаемая команда перевода по тайтлу (manga_id -> группа).
+    #[serde(default)]
+    pub team_prefs: HashMap<String, String>,
+    /// Фильтр страницы: 0 нет, 1 сепия, 2 инверсия, 3 контраст.
+    #[serde(default)]
+    pub page_filter: u8,
+    /// Показывать 18+ (erotica) в каталоге MangaDex.
+    #[serde(default)]
+    pub show_adult: bool,
+    /// Уведомления Android о новых главах (проверка при запуске/библиотеке).
+    #[serde(default)]
+    pub notify_new: bool,
+    /// Новые главы библиотечных тайтлов качать автоматически по Wi-Fi.
+    #[serde(default)]
+    pub wifi_auto_download: bool,
+    /// Вся очередь скачивания ждёт Wi-Fi (мобильный трафик не тратим).
+    #[serde(default)]
+    pub wifi_only_downloads: bool,
+    /// Авто-push в облако после изменений (дебаунс, только привязанный аккаунт).
+    #[serde(default = "default_true")]
+    pub auto_cloud_push: bool,
+    /// Скрывать в каталоге тайтлы, уже лежащие в библиотеке.
+    #[serde(default)]
+    pub hide_in_library: bool,
+    /// Последняя глава, о которой уже уведомили (manga_id -> номер).
+    #[serde(default)]
+    pub notified_chapters: HashMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_scroll_speed() -> u16 {
@@ -157,6 +200,20 @@ impl Default for State {
             source: "senkuro".into(),
             reader_mode: "paged".into(),
             auto_next: true,
+            volume_keys: true,
+            auto_download_next: true,
+            search_history: Vec::new(),
+            chapters_new_first: false,
+            chapter_lang: 0,
+            team_prefs: HashMap::new(),
+            page_filter: 0,
+            show_adult: false,
+            notify_new: false,
+            wifi_auto_download: false,
+            wifi_only_downloads: false,
+            auto_cloud_push: true,
+            hide_in_library: false,
+            notified_chapters: HashMap::new(),
         }
     }
 }
@@ -384,6 +441,66 @@ impl State {
         data_dir().join("downloads")
     }
 
+    /// Сколько глав и байт скачано/импортировано по одному тайтлу.
+    pub fn title_download_stats(&self, manga_id: &str) -> (usize, i64) {
+        let mut count = 0usize;
+        let mut bytes = 0i64;
+        for info in self.downloads.values().chain(self.imports.values()) {
+            if info.manga_id == manga_id {
+                count += 1;
+                bytes += info.bytes;
+            }
+        }
+        (count, bytes)
+    }
+
+    /// Удалить скачанное и импортированное только одного тайтла.
+    /// Папки проверяются так же строго, как в local_pages: чужие и
+    /// подменённые пути не трогаем. Возвращает (глав, байт).
+    pub fn delete_title_downloads(&mut self, manga_id: &str) -> (usize, i64) {
+        let mut removed = 0usize;
+        let mut bytes = 0i64;
+        let download_ids: Vec<String> = self
+            .downloads
+            .iter()
+            .filter(|(_, d)| d.manga_id == manga_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in download_ids {
+            if let Some(info) = self.downloads.remove(&id) {
+                removed += 1;
+                bytes += info.bytes;
+                if info.dir == chapter_dir_name(&id) {
+                    let _ = std::fs::remove_dir_all(self.downloads_dir().join(&info.dir));
+                    let _ = std::fs::remove_dir_all(
+                        self.downloads_dir().join(format!("{}.part", info.dir)),
+                    );
+                }
+            }
+        }
+        let import_ids: Vec<String> = self
+            .imports
+            .iter()
+            .filter(|(_, d)| d.manga_id == manga_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in import_ids {
+            if let Some(info) = self.imports.remove(&id) {
+                removed += 1;
+                bytes += info.bytes;
+                let valid = id.strip_prefix("local:").is_some_and(|inner| {
+                    inner == info.dir
+                        && inner.starts_with("imp-")
+                        && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                });
+                if valid {
+                    let _ = std::fs::remove_dir_all(data_dir().join("imports").join(&info.dir));
+                }
+            }
+        }
+        (removed, bytes)
+    }
+
     pub fn downloads_bytes(&self) -> i64 {
         self.downloads.values().map(|d| d.bytes).sum()
     }
@@ -444,4 +561,23 @@ pub fn local_pages(state: &State, chapter_id: &str) -> Option<Vec<PathBuf>> {
         pages.push(path);
     }
     Some(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_state_json_gets_new_defaults() {
+        // state.json версии 0.6 без новых полей обязан читаться.
+        let raw = br#"{"library":[],"progress":{},"read_chapters":[],"downloads":{},
+            "source":"senkuro","reader_mode":"paged","auto_next":true}"#;
+        let state: State = serde_json::from_slice(raw).unwrap();
+        assert!(!state.notify_new);
+        assert!(!state.wifi_auto_download);
+        assert!(!state.wifi_only_downloads);
+        assert!(state.auto_cloud_push);
+        assert!(!state.hide_in_library);
+        assert!(state.notified_chapters.is_empty());
+    }
 }

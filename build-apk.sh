@@ -20,10 +20,26 @@ export ANDROID_JAR="$TOOLCHAIN/sdk/platforms/android-34/android.jar"
 cargo build --release --target aarch64-linux-android --lib
 mkdir -p build/apk/lib/arm64-v8a signing
 cp target/aarch64-linux-android/release/libtush.so build/apk/lib/arm64-v8a/
+# Стрип символов: APK заметно меньше, динамические символы (shim) остаются.
+"$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" build/apk/lib/arm64-v8a/libtush.so
+# Shim __hash_memory обязан остаться экспортированным, иначе краш при запуске.
+"$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D build/apk/lib/arm64-v8a/libtush.so \
+  | grep -q _ZNSt6__ndk113__hash_memoryEPKvm
 "$BT/aapt2" compile --dir android/res -o build/scroll-resources.zip
+mkdir -p build/gen
 "$BT/aapt2" link -I "$TOOLCHAIN/sdk/platforms/android-34/android.jar" \
-  --manifest android/AndroidManifest.xml -o build/unsigned.apk build/scroll-resources.zip
-(cd build/apk && zip -q ../unsigned.apk lib/arm64-v8a/libtush.so)
+  --manifest android/AndroidManifest.xml --java build/gen \
+  -o build/unsigned.apk build/scroll-resources.zip
+(cd build/apk && zip -q -0 ../unsigned.apk lib/arm64-v8a/libtush.so)
+# Java-мост обновления (PackageInstaller): компиляция и dex в APK.
+mkdir -p build/classes build/dex
+find android/src build/gen -name '*.java' > build/sources.txt
+javac -source 8 -target 8 -encoding UTF-8 \
+  -bootclasspath "$TOOLCHAIN/sdk/platforms/android-34/android.jar" \
+  -d build/classes @build/sources.txt
+"$BT/d8" --lib "$TOOLCHAIN/sdk/platforms/android-34/android.jar" \
+  --min-api 26 --output build/dex $(find build/classes -name '*.class')
+(cd build/dex && zip -q ../unsigned.apk classes.dex)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 # Пароль подписи не в скрипте: signing/password.txt (chmod 600, не отправлять).
 if [ ! -f signing/password.txt ]; then
@@ -39,6 +55,6 @@ if [ ! -f signing/tush-rust.keystore ]; then
 fi
 "$BT/apksigner" sign --ks signing/tush-rust.keystore --ks-key-alias tush-rust \
   --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
-  --out tush-rust.apk build/aligned.apk
-"$BT/apksigner" verify --verbose tush-rust.apk
-ls -lh tush-rust.apk
+  --out scroll-rust.apk build/aligned.apk
+"$BT/apksigner" verify --verbose scroll-rust.apk
+ls -lh scroll-rust.apk

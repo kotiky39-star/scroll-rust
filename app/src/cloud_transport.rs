@@ -77,15 +77,27 @@ impl PublicConfig {
         })
     }
 }
+impl PublicConfig {
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
 #[derive(Clone)]
 pub struct Session {
     origin: String,
     user: String,
     bearer: String,
+    refresh: String,
 }
 impl Session {
     pub fn user_id(&self) -> &str {
         &self.user
+    }
+    pub fn refresh_token(&self) -> &str {
+        &self.refresh
     }
 }
 // Metadata is private so a snapshot from a different owner/project cannot be used for writes.
@@ -261,8 +273,7 @@ impl Client {
             cap: AUTH_MAX,
         })
     }
-    pub fn sign_in(&self, email: &str, password: &str) -> Result<Session, CloudError> {
-        let d = self.auth("/auth/v1/token?grant_type=password", email, password)?;
+    fn session_from(&self, d: &Value) -> Result<Session, CloudError> {
         let user = d
             .pointer("/user/id")
             .and_then(Value::as_str)
@@ -279,11 +290,39 @@ impl Client {
                     })
             })
             .ok_or(CloudError::Protocol)?;
+        let refresh = d["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 16384 && !s.chars().any(|c| c.is_control()))
+            .unwrap_or("")
+            .to_string();
         Ok(Session {
             origin: self.config.origin.clone(),
             user: user.to_ascii_lowercase(),
             bearer: tok.into(),
+            refresh,
         })
+    }
+    pub fn sign_in(&self, email: &str, password: &str) -> Result<Session, CloudError> {
+        let d = self.auth("/auth/v1/token?grant_type=password", email, password)?;
+        self.session_from(&d)
+    }
+    /// Восстановление сессии после перезапуска без пароля.
+    pub fn refresh(&self, refresh_token: &str) -> Result<Session, CloudError> {
+        if refresh_token.is_empty() || refresh_token.len() > 16384 {
+            return Err(CloudError::Input);
+        }
+        let d = self.call(Request {
+            method: "POST",
+            path: "/auth/v1/token?grant_type=refresh_token".into(),
+            bearer: None,
+            body: Some(encode(
+                &json!({"refresh_token": refresh_token}),
+                AUTH_MAX,
+            )?),
+            ret: false,
+            cap: AUTH_MAX,
+        })?;
+        self.session_from(&d)
     }
     pub fn sign_up(&self, email: &str, password: &str) -> Result<(), CloudError> {
         let v = self.auth("/auth/v1/signup", email, password)?;
@@ -494,6 +533,7 @@ mod tests {
                 origin: ORIGIN.into(),
                 user: U.into(),
                 bearer: "mock-session".into(),
+                refresh: "mock-refresh".into(),
             },
         )
     }

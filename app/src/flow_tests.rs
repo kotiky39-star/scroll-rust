@@ -391,13 +391,19 @@ fn cancel_or_failed_download_never_publishes_partial_pages() {
         }
     })
     .is_err());
-    assert_eq!(std::fs::read_dir(path.path()).unwrap().count(), 0);
+    // Частичная глава не публикуется, но .part остаётся для докачки.
+    let entries: Vec<_> = std::fs::read_dir(path.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].ends_with(".part"), "{entries:?}");
     assert!(write_download(path.path(), &m, &c, &urls, &cancel, |_| {
         cancel.store(true, Ordering::Release);
         Ok(bytes.clone())
     })
     .is_err());
-    assert_eq!(std::fs::read_dir(path.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(path.path()).unwrap().count(), 1);
     cancel.store(false, Ordering::Release);
     let ok = write_download(path.path(), &m, &c, &urls, &cancel, |_| Ok(bytes.clone())).unwrap();
     assert_eq!(ok.pages, 2);
@@ -405,4 +411,217 @@ fn cancel_or_failed_download_never_publishes_partial_pages() {
         std::fs::read(path.path().join(ok.dir).join("0001.img")).unwrap(),
         bytes
     );
+}
+
+#[test]
+fn delete_downloads_by_title_only() {
+    let mut state = State::default();
+    for (id, manga_id, bytes) in [
+        ("c1", "m1", 100i64),
+        ("c2", "m1", 200),
+        ("c3", "m2", 400),
+    ] {
+        state.downloads.insert(
+            id.into(),
+            store::DownloadInfo {
+                manga_id: manga_id.into(),
+                bytes,
+                dir: store::chapter_dir_name(id),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(state.title_download_stats("m1"), (2, 300));
+    assert_eq!(state.delete_title_downloads("m1"), (2, 300));
+    assert_eq!(state.downloads.len(), 1);
+    assert!(state.downloads.contains_key("c3"));
+    assert_eq!(state.delete_title_downloads("нет"), (0, 0));
+}
+
+#[test]
+fn page_filter_and_header_ratios() {
+    // PNG 4x8: пропорции по заголовку, инверсия при декодировании.
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgb8(4, 8)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    assert_eq!(image_ratios(&png, 1080, 1800), vec![2.0]);
+    assert!(image_ratios(b"not an image", 1080, 1800).is_empty());
+    let inverted = decode_chunks_filter(&png, 1080, 1800, 2);
+    assert_eq!(inverted.len(), 1);
+    assert_eq!(inverted[0].0.as_slice()[0], Rgb8Pixel::new(255, 255, 255));
+    let sepia = decode_chunks_filter(&png, 1080, 1800, 1);
+    assert_eq!(sepia.len(), 1);
+}
+
+#[test]
+fn chapter_display_order_mapping() {
+    // chapter_real_index проверяется через состояние: при «сначала новые»
+    // первый показанный — последняя глава.
+    let mut state = State::default();
+    state.chapters_new_first = true;
+    assert!(state.chapters_new_first);
+    let json = serde_json::to_string(&state).unwrap();
+    let back: State = serde_json::from_str(&json).unwrap();
+    assert!(back.chapters_new_first);
+    // Старый state.json без новых полей читается с дефолтами.
+    let old: State = serde_json::from_str(
+        r#"{"library":[],"progress":{},"read_chapters":[],"downloads":{},
+            "source":"senkuro","reader_mode":"paged","auto_next":true}"#,
+    )
+    .unwrap();
+    assert_eq!(old.chapter_lang, 0);
+    assert!(!old.show_adult);
+}
+
+/// Рендеры экранов software renderer'ом для сверки с макетом v3.
+/// Запуск: SCROLL_FRAME_DIR=/tmp/scroll-frames cargo test -- --ignored design_renders
+#[test]
+#[ignore]
+fn design_renders() {
+    platform::set_platform(Box::new(Headless)).unwrap();
+    let (ui, _core, _timer) = prepare_ui(None);
+    ui.window().set_size(slint::PhysicalSize::new(393, 800));
+    ui.show().unwrap();
+    let cover = |r: u8, g: u8, b: u8| {
+        let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(200, 300);
+        for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+            let y = (i / 200) as u8;
+            *px = Rgb8Pixel::new(r.saturating_add(y / 3), g, b.saturating_add(y / 4));
+        }
+        Image::from_rgb8(buf)
+    };
+    let item = |title: &str, meta: &str, badge: &str, c: Image| MangaItem {
+        title: title.into(),
+        meta: meta.into(),
+        badge: badge.into(),
+        cover: c,
+        has_cover: true,
+    };
+    let items = vec![
+        item("Свинарник", "Глава 41 · стр. 12/24", "+3", cover(30, 30, 34)),
+        item("Berserk", "Senkuro · выходит", "", cover(70, 40, 30)),
+        item("Vinland Saga", "Senkuro · выходит", "+1", cover(30, 60, 70)),
+        item("Solo Leveling", "Senkuro · завершена", "", cover(50, 30, 80)),
+        item("One Piece", "Senkuro · выходит", "+12", cover(90, 70, 20)),
+        item("Jujutsu Kaisen", "Senkuro · выходит", "", cover(20, 80, 60)),
+    ];
+    ui.set_home_items(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_popular_items(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_catalog_items(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_library_items(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_hero_kicker("ПРОДОЛЖИТЬ ЧТЕНИЕ".into());
+    ui.set_hero_title("Свинарник".into());
+    ui.set_hero_sub("Глава 41 · стр. 12/24 · Senkuro".into());
+    ui.set_hero_progress(0.5);
+    ui.set_hero_cover(cover(30, 30, 34));
+    ui.set_hero_has_cover(true);
+    ui.set_recent_queries(ModelRc::new(VecModel::from(vec![
+        slint::SharedString::from("berserk"),
+        slint::SharedString::from("vinland"),
+    ])));
+    ui.set_detail_title("Свинарник".into());
+    ui.set_detail_meta("SENKURO · 2020 · ЗАВЕРШЕНА · 68 ГЛАВ".into());
+    ui.set_detail_tags("Триллер · Драма · Сэйнэн".into());
+    ui.set_detail_desc("Мужчина просыпается в незнакомой комнате и постепенно понимает, что дом, в котором он оказался, хранит страшную тайну.".into());
+    ui.set_detail_cover(cover(30, 30, 34));
+    ui.set_detail_has_cover(true);
+    ui.set_detail_read_label("Читать с главы 41".into());
+    ui.set_detail_in_library(true);
+    ui.set_remote_title(true);
+    let chapters: Vec<ChapterItem> = (0..8)
+        .map(|i| ChapterItem {
+            label: format!("Глава {}", 68 - i).into(),
+            sub: if i > 4 { "RU · Senkuro · прочитано".into() } else { "RU · Senkuro".into() },
+            read: i > 4,
+            downloaded: i == 6,
+            locked: false,
+        })
+        .collect();
+    ui.set_chapters(ModelRc::new(VecModel::from(chapters)));
+    ui.set_more_stats("В библиотеке: 24 · прочитано глав: 312 · скачано глав: 68 (412.0 МБ) · время чтения: 540 мин".into());
+    ui.set_journal_summary("За последние 7 дней: 42 стр., 3 гл., 38 мин.".into());
+    ui.set_journal_streak("Серия чтения: 4 дн. подряд".into());
+    ui.set_week_bars(ModelRc::new(VecModel::from(
+        [("17.12", 0.2, 8), ("18.12", 0.45, 18), ("19.12", 0.0, 0),
+         ("20.12", 0.7, 28), ("21.12", 1.0, 40), ("22.12", 0.55, 22),
+         ("23.12", 0.85, 34)]
+            .into_iter()
+            .map(|(label, value, pages)| WeekBar {
+                label: label.into(),
+                value,
+                pages,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_detail_downloads_label("12 гл. · 84.2 МБ".into());
+    ui.set_detail_team_label("Команда: Senkuro".into());
+    ui.set_reader_title("Свинарник".into());
+    ui.set_reader_sub("Глава 41".into());
+    ui.set_reader_pages_count(24);
+    ui.set_reader_page(0);
+    ui.set_reader_progress(0.5);
+    let mut page_buf = SharedPixelBuffer::<Rgb8Pixel>::new(393, 560);
+    for px in page_buf.make_mut_slice().iter_mut() {
+        *px = Rgb8Pixel::new(244, 241, 234);
+    }
+    ui.set_pages(ModelRc::new(VecModel::from(vec![PageItem {
+        img: Image::from_rgb8(page_buf),
+        ratio: 1.42,
+    }])));
+    let dir = std::env::var_os("SCROLL_FRAME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/scroll-frames"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let frame = |name: &str| {
+        platform::update_timers_and_animations();
+        let img = ui.window().take_snapshot().unwrap();
+        let rgb: Vec<u8> = img.as_slice().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::save_buffer_with_format(
+            dir.join(format!("scroll-{name}.png")),
+            &rgb,
+            img.width(),
+            img.height(),
+            image::ColorType::Rgb8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    };
+    for (screen, name) in [
+        (0, "home"), (1, "catalog"), (2, "library"), (3, "more"),
+        (4, "detail"), (5, "reader"), (9, "cloud"),
+    ] {
+        ui.set_screen(screen);
+        frame(name);
+    }
+    ui.set_screen(5);
+    ui.set_reader_tools(true);
+    frame("reader-tools");
+    ui.set_reader_tools(false);
+    ui.set_theme_index(2);
+    ui.set_screen(1);
+    frame("catalog-white");
+    ui.set_screen(0);
+    frame("home-white");
+    // Загрузка каталога: сюрикен + halftone-скелетоны, сетка пуста.
+    ui.set_theme_index(0);
+    ui.set_catalog_items(ModelRc::new(VecModel::from(Vec::<MangaItem>::new())));
+    ui.set_catalog_loading(true);
+    ui.set_catalog_status("Загружаю каталог Senkuro…".into());
+    ui.set_screen(1);
+    frame("loading");
+    ui.set_catalog_loading(false);
+    // Загрузка страниц в читалке и проверка обновления в «Ещё».
+    ui.set_reader_status("Загружаю страницы…".into());
+    ui.set_reader_loading(true);
+    ui.set_screen(5);
+    frame("reader-loading");
+    ui.set_reader_loading(false);
+    ui.set_reader_status("".into());
+    ui.set_update_busy(true);
+    ui.set_screen(3);
+    frame("more-update");
 }
