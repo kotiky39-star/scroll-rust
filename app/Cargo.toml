@@ -13,6 +13,8 @@ tempfile = "3"
 slint = { version = "1.9", features = ["backend-android-activity-06"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+ring = "0.17"
+url = "2"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
@@ -24,5 +26,8 @@ jni = "0.22"
 slint-build = "1.9"
 
 [dev-dependencies]
+# Compile the production JNI bridge signatures in host CI without an APK or a VM.
+jni = "0.22"
+tush-local-import = { path = "../local-import", features = ["android-documents"] }
 # Test-only: inject two touch IDs into the locked runtime as the Android backend does.
 i-slint-core = { version = "=1.19.1", default-features = false }

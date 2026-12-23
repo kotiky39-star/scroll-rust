@@ -420,7 +420,9 @@ component MangaCard inherits Rectangle {
 
 component SkeletonCard inherits Rectangle {
     in property <length> card-width: 104px;
-    in property <float> pulse: 0.5;
+    in-out property <float> pulse: 0;
+    animate pulse { duration: 800ms; iteration-count: -1; direction: alternate; easing: ease-in-out; }
+    init => { root.pulse = 1; }
     width: card-width;
     height: card-width * 1.5;
     horizontal-stretch: 0;
@@ -550,13 +552,6 @@ export component AppWindow inherits Window {
 
     in property <image> bg-image;
     in property <image> bg-image-light;
-    in-out property <length> bg-drift: -2px;
-    animate bg-drift { duration: 8s; iteration-count: -1; direction: alternate; easing: ease-in-out; }
-    in-out property <length> hero-float: -3px;
-    animate hero-float { duration: 2.5s; iteration-count: -1; direction: alternate; easing: ease-in-out; }
-    in-out property <float> skeleton-pulse: 0;
-    animate skeleton-pulse { duration: 800ms; iteration-count: -1; direction: alternate; easing: ease-in-out; }
-    init => { root.bg-drift = 2px; root.hero-float = 3px; root.skeleton-pulse = 1; }
     in-out property <int> screen: 0; // 0 главная 1 каталог 2 библиотека 3 ещё 4 карточка 5 читалка 6 метки 7 импорт 8 экспорт 9 облако
     in property <[MangaItem]> home-items;
     in property <[MangaItem]> popular-items;
@@ -565,8 +560,8 @@ export component AppWindow inherits Window {
     in property <[ChapterItem]> chapters;
     in property <[PageItem]> pages;
     in property <string> hero-kicker: "НАЧАТЬ ЧТЕНИЕ";
-    in property <string> hero-title: "Свинарник";
-    in property <string> hero-sub: "68 глав на русском · Senkuro";
+    in property <string> hero-title: "Выбрать мангу";
+    in property <string> hero-sub: "Открыть каталог · искать по названию";
     in property <float> hero-progress: 0;
     in property <image> hero-cover;
     in property <bool> hero-has-cover: false;
@@ -586,8 +581,8 @@ export component AppWindow inherits Window {
     in property <string> export-summary;
     in property <string> export-status;
     in-out property <string> export-folder;
-    in-out property <string> cloud-origin: "https://juqwksdlxzhhyydudkek.supabase.co";
-    in-out property <string> cloud-key: "sb_publishable_GpyKKK0dgOqsH0tPQJKsCg_MlMK2TR5";
+    in-out property <string> cloud-origin: "";
+    in-out property <string> cloud-key: "";
     in-out property <string> cloud-email;
     in-out property <string> cloud-password;
     in-out property <bool> cloud-signup-confirm;
@@ -761,7 +756,7 @@ export component AppWindow inherits Window {
     // Никакого ковра из точек на весь экран. Волна одна, в одну сторону.
     if root.screen != 5: Image {
         source: root.theme-index == 2 ? root.bg-image-light : root.bg-image;
-        x: root.bg-drift - 4px; y: 0;
+        x: -4px; y: 0;
         width: parent.width + 8px; height: 300px;
         image-fit: cover;
         opacity: root.theme-index == 2 ? 0.45 : 0.5;
@@ -839,7 +834,7 @@ export component AppWindow inherits Window {
                     if root.hero-has-cover: Image {
                         source: root.hero-cover;
                         x: parent.width - 112px;
-                        y: (parent.height - 144px) / 2 + root.hero-float;
+                        y: (parent.height - 144px) / 2;
                         width: 96px; height: 144px;
                         image-fit: cover;
                         transform-rotation: 3deg;
@@ -994,7 +989,6 @@ export component AppWindow inherits Window {
                             row: floor(i / 3);
                             col: mod(i, 3);
                             card-width: (root.width - 72px) / 3;
-                            pulse: root.skeleton-pulse;
                         }
                     }
                     GridLayout {
@@ -1228,11 +1222,15 @@ export component AppWindow inherits Window {
                     color: InkTheme.ink; font-size: 28px; font-weight: 600; }
                 Text { text: root.cloud-logged
                         ? "Сравнение с облаком: конфликт решается явно, молчаливой перезаписи нет."
-                        : "Библиотека и прогресс — на всех устройствах. У брата свой аккаунт, своя история и библиотека.";
+                        : "Библиотека и прогресс — на всех устройствах. У каждого аккаунта своя история и библиотека.";
                     wrap: word-wrap; color: InkTheme.muted; font-size: 13px; }
                 if root.cloud-status != "": Text { text: root.cloud-status; wrap: word-wrap; color: InkTheme.caption; font-size: 13px; }
                 if !root.cloud-logged && !root.cloud-busy: VerticalLayout {
                     spacing: 10px;
+                    Text { text: "ПРОЕКТ ОБЛАКА"; color: InkTheme.muted; font-size: 11px;
+                        font-weight: 700; letter-spacing: 2px; }
+                    TextField { text <=> root.cloud-origin; placeholder: "HTTPS-адрес вашего проекта"; }
+                    TextField { text <=> root.cloud-key; placeholder: "Публичный клиентский ключ"; }
                     Text { text: "EMAIL"; color: InkTheme.muted; font-size: 11px;
                         font-weight: 700; letter-spacing: 2px; }
                     TextField {

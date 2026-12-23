@@ -99,6 +99,14 @@ fn opened_file_import_offline_restart_and_incomplete_chapter() {
     image::RgbImage::from_pixel(8, 8, image::Rgb([17u8, 23, 61]))
         .save(&path)
         .unwrap();
+    // A brand new home has no "continue" target. Its real CTA must not
+    // re-enter another callback while Core is mutably borrowed.
+    let (initial, empty, timer) = prepare_ui(None);
+    assert_eq!(initial.get_hero_title().as_str(), "Выбрать мангу");
+    initial.invoke_hero_click();
+    assert_eq!(initial.get_screen(), 1);
+    assert!(empty.borrow().catalog_query.is_empty());
+    drop((initial, empty, timer));
     let (ui, core, timer) = prepare_ui(Some(path_import(path)));
     until(|| ui.get_screen() == 4);
     assert_eq!(ui.get_detail_title().as_str(), "Моя манга");
@@ -279,6 +287,15 @@ fn opened_file_import_offline_restart_and_incomplete_chapter() {
     ui.invoke_reader_back();
     let recorded = core.borrow().state.progress.get(&m.id).unwrap().page;
     assert_eq!(recorded, 10);
+    ui.invoke_nav(0);
+    assert_eq!(ui.get_hero_title().as_str(), "Local batch");
+    ui.invoke_hero_click();
+    until(|| ui.get_screen() == 5 && ui.get_reader_page() == 10
+        && core.borrow().reader.as_ref().is_some_and(|r| r.live.contains(&10)));
+    assert!(core.borrow().detail_local_only);
+    assert!(!core.borrow().state.read_chapters.contains(&c.id));
+    ui.invoke_reader_back();
+
     ui.invoke_nav(3);
     ui.invoke_toggle_incognito();
     ui.invoke_nav(2);
@@ -361,6 +378,32 @@ fn opened_file_import_offline_restart_and_incomplete_chapter() {
         before_private
     );
     cloud_ui::exercise_app(&ui, &core, |check| until(check));
+    // Picker staging path is deliberately not the user's filename. Keep the
+    // display name in Cyrillic, consume the temporary private bytes exactly once.
+    let picks = dir.0.join("picked");
+    std::fs::create_dir_all(&picks).unwrap();
+    let tmp = picks.join("pick-17384921.doc");
+    std::fs::write(&tmp, &raw).unwrap();
+    std::fs::write(picks.join("import-ready"), r#"{"file":"pick-17384921.doc","name":"Лунная станция.png"}"#).unwrap();
+    drop((ui, core, _timer));
+    // Real startup path, not a direct call to the receipt helper.
+    let (ui, _cold_core, _cold_timer) = prepare_ui(None);
+    until(|| ui.get_screen() == 4 && ui.get_detail_title().as_str() == "Лунная станция");
+    assert!(!tmp.exists());
+    assert!(!picks.join("import-ready").exists());
+    assert!(dir.0.join("Моя манга.png").is_file()); // unrelated source left intact
+    // Simulate an index destination that cannot be replaced. The source remains intact
+    // and an unsuccessful index write cannot add a phantom entry to the in-memory shelf.
+    let index = dir.0.join("state.json");
+    std::fs::rename(&index, dir.0.join("saved-index.json")).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let before = _cold_core.borrow().state.imports.len();
+    ui.invoke_nav(2);
+    ui.invoke_import_path(dir.0.join("Моя манга.png").to_string_lossy().as_ref().into());
+    until(|| ui.get_import_status().contains("сохранение библиотеки не подтверждено"));
+    assert_eq!(_cold_core.borrow().state.imports.len(), before);
+    assert!(dir.0.join("Моя манга.png").is_file());
+
 }
 
 #[test]
@@ -625,3 +668,6 @@ fn design_renders() {
     ui.set_screen(3);
     frame("more-update");
 }
+
+#[path = "edition_render_test.rs"]
+mod edition_render_test;

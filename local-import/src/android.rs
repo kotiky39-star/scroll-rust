@@ -33,6 +33,43 @@ impl IncomingDocument {
         .map_err(|e| e.to_string())
     }
 }
+/// Construct a document from an already-open, private copy made by the system picker.
+/// No URI is resolved here and no user-provided name is used as a path.
+///
+/// # Safety
+/// `raw_vm` must denote this process's live Android JavaVM.
+pub unsafe fn document_from_file(
+    raw_vm: *mut jni::sys::JavaVM,
+    name: String,
+    source: File,
+) -> Result<IncomingDocument, String> {
+    let vm = unsafe { JavaVM::from_raw(raw_vm) }.map_err(|_| "Нет Android VM".to_string())?;
+    Ok(IncomingDocument { name, source, json_mime: false, vm })
+}
+
+/// Poll actual hardware-key actions captured by ScrollActivity, not the global
+/// media volume. No AudioManager writes and no silent changes to other apps.
+///
+/// # Safety
+/// Both handles must belong to this process and stay live for the call.
+pub unsafe fn take_reader_turn(
+    raw_vm: *mut jni::sys::JavaVM,
+    raw_activity: jni::sys::jobject,
+    enabled: bool,
+) -> Option<i32> {
+    let vm = unsafe { JavaVM::from_raw(raw_vm) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env.with_local_frame(4, |env| -> jni::errors::Result<i32> {
+        let raw = env.get_raw();
+        let local = unsafe { (**raw).NewLocalRef.unwrap()(raw, raw_activity) };
+        if local.is_null() { return Ok(0); }
+        let activity = unsafe { JObject::from_raw(local) };
+        env.call_method(activity, "takeReaderTurn", "(Z)I", &[JValue::Bool(u8::from(enabled))])?.i()
+    });
+    if result.is_err() { let _ = env.exception_clear(); }
+    result.ok()
+}
+
 fn jstring(env: &mut JNIEnv<'_>, s: JObject<'_>) -> jni::errors::Result<String> {
     if s.is_null() {
         return Ok(String::new());

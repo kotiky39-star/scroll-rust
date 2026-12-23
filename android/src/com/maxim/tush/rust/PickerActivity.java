@@ -23,6 +23,7 @@ public final class PickerActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) return; // the original result will be delivered after recreation
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -55,41 +56,39 @@ public final class PickerActivity extends Activity {
     }
 
     private void copy(Uri uri) {
+        File out = null, receipt = null;
+        boolean published = false;
         try {
             String name = displayName(uri);
-            String safe = name.replaceAll("[^A-Za-z0-9._-]", "_");
-            if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) {
-                safe = "import.bin";
-            }
-            if (safe.length() > 120) {
-                safe = safe.substring(safe.length() - 120);
-            }
+            if (name.length() > 512) name = name.substring(name.length() - 512);
             File dir = new File(getFilesDir(), "picked");
-            if (!dir.isDirectory() && !dir.mkdirs()) {
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory())
                 throw new java.io.IOException("mkdir");
-            }
-            File out = new File(dir, safe);
+            // User-visible name is metadata; a unique private path avoids collisions.
+            out = File.createTempFile("pick-", ".doc", dir);
             long total = 0;
             try (InputStream in = getContentResolver().openInputStream(uri);
                  OutputStream os = new FileOutputStream(out)) {
-                if (in == null) {
-                    throw new java.io.IOException("open");
-                }
+                if (in == null) throw new java.io.IOException("open");
                 byte[] buf = new byte[65536];
                 int n;
-                while ((n = in.read(buf)) > 0) {
+                while ((n = in.read(buf)) != -1) {
                     total += n;
-                    if (total > MAX_BYTES) {
-                        os.close();
-                        out.delete();
-                        throw new java.io.IOException("too big");
-                    }
+                    if (total > MAX_BYTES) throw new java.io.IOException("too big");
                     os.write(buf, 0, n);
                 }
             }
             File marker = new File(dir, "import-ready");
-            try (FileOutputStream os = new FileOutputStream(marker)) {
-                os.write(safe.getBytes("UTF-8"));
+            receipt = File.createTempFile("receipt-", ".tmp", dir);
+            try (FileOutputStream os = new FileOutputStream(receipt)) {
+                os.write(new org.json.JSONObject().put("file", out.getName()).put("name", name)
+                    .toString().getBytes("UTF-8"));
+                os.getFD().sync();
+            }
+            synchronized (PickerActivity.class) {
+                if (marker.exists() || !receipt.renameTo(marker))
+                    throw new java.io.IOException("another import is pending");
+                published = true;
             }
         } catch (Exception e) {
             runOnUiThread(new Runnable() {
@@ -99,7 +98,9 @@ public final class PickerActivity extends Activity {
                 }
             });
         } finally {
-            finish();
+            if (!published && out != null) out.delete();
+            if (receipt != null) receipt.delete();
+            runOnUiThread(new Runnable() { @Override public void run() { finish(); } });
         }
     }
 

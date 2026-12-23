@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ink panel and page gutters: one vector for all launcher densities, API 26+. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+    <path android:fillColor="#12171C"
+        android:pathData="M12,2h40a10,10 0,0 1,10 10v40a10,10 0,0 1,-10 10h-40a10,10 0,0 1,-10 -10v-40a10,10 0,0 1,10 -10z"/>
+    <path android:fillColor="#ECEADD" android:pathData="M16,14h30v10h-30z M16,28h10v20h-10z M30,28h16v6h-16z"/>
+    <path android:fillColor="#A1D5A9" android:pathData="M30,38h16v10h-16z M48,12h3v3h-3z M48,17h3v3h-3z"/>
+</vector>

@@ -1,1 +1,7 @@
 target/
+/signing/
+/build/
+*.apk
+*.idsig
+*.keystore
+*.jks

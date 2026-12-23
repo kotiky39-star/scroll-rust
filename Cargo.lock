@@ -4731,6 +4731,7 @@ dependencies = [
  "i-slint-core",
  "image",
  "jni 0.22.5",
+ "ring",
  "serde",
  "serde_json",
  "slint",
@@ -4738,6 +4739,7 @@ dependencies = [
  "tempfile",
  "tush-local-import",
  "ureq",
+ "url",
 ]
 
 [[package]]

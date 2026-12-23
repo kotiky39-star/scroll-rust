@@ -198,6 +198,8 @@ struct Core {
     detail_chapters: Vec<Chapter>,
     detail_teams: Vec<String>,
     picker_pending: bool,
+    pending_home_resume: Option<(u64, String, i32)>,
+    detail_local_only: bool,
     detail_gen: u64,
     detail_from: i32,
     reader: Option<ReaderCtx>,
@@ -218,7 +220,8 @@ struct Core {
     genre_idx: i32,
     status_idx: i32,
     sort_idx: i32,
-    last_volume: Option<i32>,
+    #[cfg(target_os = "android")]
+    volume_armed: bool,
     /// Новые главы, ждущие Wi-Fi для автозагрузки.
     pending_wifi: Vec<(Manga, Chapter)>,
     last_net_check: Option<std::time::Instant>,
@@ -606,8 +609,8 @@ fn refresh_home(core: &mut Core, ui: &AppWindow) {
             core.hero_manga = None;
             android_widget(core, "Scroll", "Выбери мангу в каталоге");
             ui.set_hero_kicker("НАЧАТЬ ЧТЕНИЕ".into());
-            ui.set_hero_title("Свинарник".into());
-            ui.set_hero_sub("68 глав на русском · Senkuro".into());
+            ui.set_hero_title("Выбрать мангу".into());
+            ui.set_hero_sub("Открыть каталог · искать по названию".into());
             ui.set_hero_progress(0.0);
             ui.set_hero_has_cover(false);
         }
@@ -665,6 +668,12 @@ fn load_popular(core: &mut Core) {
     });
 }
 
+fn local_size_label(bytes: u64) -> String {
+    if bytes < 1024 { format!("{bytes} Б") }
+    else if bytes < 1024 * 1024 { format!("{:.1} КБ", bytes as f64 / 1024.) }
+    else { format!("{:.1} МБ", bytes as f64 / 1_048_576.) }
+}
+
 fn refresh_library(core: &mut Core, ui: &AppWindow) {
     core.library_items = if core.offline_only {
         core.state.offline_titles()
@@ -694,9 +703,10 @@ fn refresh_library(core: &mut Core, ui: &AppWindow) {
                 "Пока нет скачанных глав. Скачай главу кнопкой в карточке манги.".to_string()
             } else {
                 format!(
-                    "Скачано глав: {} · {:.1} МБ · не истекает",
+                    "Глав на устройстве: {} · {} · без сети",
                     core.state.downloads.len() + core.state.imports.len(),
-                    core.state.downloads_bytes() as f64 / 1_048_576.0
+                    local_size_label(core.state.downloads.values().chain(core.state.imports.values())
+                        .fold(0u64, |sum, d| sum.saturating_add(d.bytes.max(0) as u64)))
                 )
             }
         } else if core.library_items.is_empty() {
@@ -966,6 +976,13 @@ fn update_detail_read_label(core: &Core, ui: &AppWindow) {
 }
 
 fn open_detail(core: &mut Core, ui: &AppWindow, manga: Manga, from: i32) {
+    let local_only = from == 2 && core.offline_only;
+    open_detail_with_mode(core, ui, manga, from, local_only);
+}
+
+fn open_detail_with_mode(core: &mut Core, ui: &AppWindow, manga: Manga, from: i32, local_only: bool) {
+    core.pending_home_resume = None;
+    core.detail_local_only = local_only || manga.source == "local";
     core.detail_gen += 1;
     let gen = core.detail_gen;
     core.detail_from = from;
@@ -1001,7 +1018,7 @@ fn open_detail(core: &mut Core, ui: &AppWindow, manga: Manga, from: i32) {
         }
         None => {
             ui.set_detail_has_cover(false);
-            if !(from == 2 && core.offline_only)
+            if !core.detail_local_only
                 && !manga.cover.is_empty()
                 && core.cover_inflight.insert(manga.cover.clone())
             {
@@ -1014,7 +1031,7 @@ fn open_detail(core: &mut Core, ui: &AppWindow, manga: Manga, from: i32) {
     update_detail_read_label(core, ui);
     ui.set_screen(4);
     refresh_chapter_items(core);
-    if manga.source == "local" || (from == 2 && core.offline_only) {
+    if core.detail_local_only {
         ui.set_detail_loading(false);
         ui.set_detail_status("Скачано на этом устройстве.".into());
         return;
@@ -1188,6 +1205,19 @@ fn check_new_chapters(core: &mut Core) {
     });
 }
 
+fn finish_home_resume(core: &mut Core, ui: &AppWindow) {
+    let Some((generation, chapter_id, page)) = core.pending_home_resume.take() else { return };
+    if generation != core.detail_gen || ui.get_screen() != 4 {
+        return;
+    }
+    let Some(manga) = core.detail.clone() else { return };
+    let Some(index) = core.detail_chapters.iter().position(|ch| ch.id == chapter_id) else {
+        ui.set_detail_status("Сохранённая глава недоступна. Закладка осталась на месте; выбери другую главу.".into());
+        return;
+    };
+    open_reader(core, ui, manga, core.detail_chapters.clone(), index, page);
+}
+
 fn open_reader(
     core: &mut Core,
     ui: &AppWindow,
@@ -1196,6 +1226,7 @@ fn open_reader(
     idx: usize,
     start_page: i32,
 ) {
+    core.pending_home_resume = None;
     let Some(chapter) = chapters.get(idx).cloned() else {
         return;
     };
@@ -1209,7 +1240,7 @@ fn open_reader(
     core.reader_generation = core.reader_generation.wrapping_add(1);
     let gen = core.reader_generation;
     let local = store::local_pages(&core.state, &chapter.id);
-    if local.is_none() && (manga.source == "local" || (core.detail_from == 2 && core.offline_only))
+    if local.is_none() && core.detail_local_only
     {
         ui.set_detail_status(
             "Скачанная глава повреждена: страницы не найдены. Загрузки из сети не было.".into(),
@@ -1254,7 +1285,7 @@ fn open_reader(
     });
     ui.set_screen(5);
     // Фоновая докачка следующей главы: на работе без связи чтение не оборвётся.
-    if core.state.auto_download_next && manga.source != "local" {
+    if core.state.auto_download_next && !core.detail_local_only {
         if let Some(next) = chapters.get(idx + 1).cloned() {
             if enqueue_download(core, manga.clone(), next) {
                 run_download_queue(core, ui);
@@ -1569,6 +1600,82 @@ fn reader_next_chapter(core: &mut Core, ui: &AppWindow, auto: bool) {
     }
 }
 
+fn reader_next_page(core: &mut Core, ui: &AppWindow) {
+    if ui.get_reader_mode() == 1 {
+        let visible = ui.get_reader_visible_h().max(1.0);
+        let bottom = (ui.get_reader_viewport_h() - visible).max(0.0);
+        let y = -ui.get_reader_scroll_y();
+        if y >= bottom - 30.0 && bottom > 0.0 {
+            if core.state.auto_next {
+                reader_next_chapter(core, ui, true);
+            }
+        } else {
+            ui.set_reader_scroll_y(-(y + visible * 0.85).min(bottom));
+        }
+        return;
+    }
+    let page = ui.get_reader_page();
+    let count = ui.get_reader_pages_count();
+    if page + 1 < count {
+        ui.set_reader_page(page + 1);
+        reader_save_progress(core, ui);
+    } else {
+        let done = core.reader.as_ref().map(|r| r.pages_done).unwrap_or(false);
+        if !done {
+            ui.set_reader_status("Загружаю страницы…".into());
+        } else if !core.reader.as_ref().is_some_and(|r| r.all_pages_valid) {
+            ui.set_reader_status(
+                "Глава загружена не полностью. Метка прочтения не изменена.".into(),
+            );
+        } else if core.state.auto_next {
+            reader_next_chapter(core, ui, true);
+        } else {
+            let current_id = core
+                .reader
+                .as_ref()
+                .and_then(|r| r.chapters.get(r.idx))
+                .map(|ch| ch.id.clone());
+            if let Some(id) =
+                current_id.filter(|_| !core.state.incognito && !core.session.is_private())
+            {
+                if core.state.read_chapters.insert(id.clone()) {
+                    core.session.completed(
+                        &mut core.state.journal,
+                        &id,
+                        store::now_ms(),
+                        false,
+                    );
+                }
+                core.state.save();
+            }
+            ui.set_reader_status("Глава прочитана. Следующая — кнопкой «Глава →».".into());
+            ui.set_reader_chrome(true);
+        }
+    }
+}
+
+fn reader_prev_page(core: &mut Core, ui: &AppWindow) {
+    if ui.get_reader_mode() == 1 {
+        let visible = ui.get_reader_visible_h().max(1.0);
+        let y = -ui.get_reader_scroll_y();
+        ui.set_reader_scroll_y(-(y - visible * 0.85).max(0.0));
+        return;
+    }
+    let page = ui.get_reader_page();
+    if page > 0 {
+        ui.set_reader_page(page - 1);
+        reader_save_progress(core, ui);
+    } else if let Some(r) = &core.reader {
+        if r.idx > 0 {
+            let manga = r.manga.clone();
+            let chapters = r.chapters.clone();
+            let idx = r.idx;
+            // Предыдущая глава — с её конца, как листание назад в книге.
+            open_reader(core, ui, manga, chapters, idx - 1, i32::MAX / 2);
+        }
+    }
+}
+
 fn close_reader(core: &mut Core, ui: &AppWindow) {
     reader_save_progress(core, ui);
     core.session.suspend();
@@ -1856,6 +1963,7 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
                 match legacy_backup::preview_json(&bytes, &core.state) {
                     Ok(preview) => {
                         ui.set_backup_summary(preview.summary().into());
+                        ui.set_import_status("Копия прочитана. Изменения пока не применены.".into());
                         core.backup_preview = Some(preview);
                         ui.set_screen(7);
                     }
@@ -1880,10 +1988,10 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
                     pages: book.pages.len() as i64,
                     ..Chapter::default()
                 };
-                core.state.imports.insert(
+                let previous = core.state.imports.insert(
                     key.clone(),
                     store::DownloadInfo {
-                        manga_id: key,
+                        manga_id: key.clone(),
                         manga_title: manga.title.clone(),
                         chapter_number: chapter.number.clone(),
                         pages: book.pages.len() as i32,
@@ -1893,7 +2001,16 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
                         chapter: Some(chapter),
                     },
                 );
-                core.state.save();
+                if let Err(e) = core.state.save_checked() {
+                    if let Some(old) = previous { core.state.imports.insert(key, old); }
+                    else { core.state.imports.remove(&key); }
+                    // Do not unlink data after an ambiguous fsync failure: the new index may
+                    // already have reached the filesystem. Never claim an unconfirmed import.
+                    ui.set_screen(2);
+                    ui.set_import_status(format!("Файл скопирован, но сохранение библиотеки не подтверждено: {e}").into());
+                    return;
+                }
+                ui.set_import_status(format!("Добавлено в «Скачано»: {}.", manga.title).into());
                 core.offline_only = true;
                 ui.set_library_offline(true);
                 refresh_library(core, ui);
@@ -2110,7 +2227,9 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
                     }
                     refresh_chapter_items(core);
                     update_detail_read_label(core, ui);
-                    if no_remote {
+                    if core.pending_home_resume.is_some() {
+                        finish_home_resume(core, ui);
+                    } else if no_remote {
                         find_alternatives(core, ui, false);
                     }
                 }
@@ -2123,7 +2242,9 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
                         }
                         .into(),
                     );
-                    find_alternatives(core, ui, false);
+                    if core.pending_home_resume.take().is_none() {
+                        find_alternatives(core, ui, false);
+                    }
                 }
             }
         }
@@ -2443,15 +2564,15 @@ fn start_import(tx: Sender<Msg>, job: ImportJob) {
 }
 fn path_import(path: std::path::PathBuf) -> ImportJob {
     Box::new(move |root| {
-        let label = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Импорт");
+        let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Импорт").to_string();
         let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
-        if path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("json"))
-        {
+        named_file_import(label, file)(root)
+    })
+}
+
+fn named_file_import(label: String, file: std::fs::File) -> ImportJob {
+    Box::new(move |root| {
+        if label.to_ascii_lowercase().ends_with(".json") {
             use std::io::Read;
             let mut bytes = Vec::new();
             file.take(legacy_backup::MAX_BYTES as u64 + 1)
@@ -2462,7 +2583,7 @@ fn path_import(path: std::path::PathBuf) -> ImportJob {
             }
             return Ok(ImportInput::Backup(bytes));
         }
-        tush_local_import::import_reader(root, label, file)
+        tush_local_import::import_reader(root, &label, file)
             .map(ImportInput::Book)
             .map_err(|e| e.to_string())
     })
@@ -2532,10 +2653,12 @@ fn share_title(core: &Core, ui: &AppWindow, manga: &Manga, chapter: Option<&Chap
         }
         return;
     };
+    #[cfg(target_os = "android")]
     let title = match chapter {
         Some(ch) => format!("{} — глава {}", manga.title, ch.number),
         None => manga.title.clone(),
     };
+    #[cfg(target_os = "android")]
     let text = format!("{title}\n{link}");
     #[cfg(target_os = "android")]
     {
@@ -2568,51 +2691,51 @@ fn share_title(core: &Core, ui: &AppWindow, manga: &Manga, chapter: Option<&Chap
 fn check_picked_file(core: &mut Core, ui: &AppWindow) {
     let dir = store::data_dir().join("picked");
     let marker = dir.join("import-ready");
-    let Ok(name) = std::fs::read_to_string(&marker) else {
-        return;
-    };
-    let name = name.trim().to_string();
+    #[derive(serde::Deserialize)]
+    struct Receipt { file: String, name: String }
+    let Ok(s) = std::fs::read_to_string(&marker) else { return };
     let _ = std::fs::remove_file(&marker);
-    core.picker_pending = false;
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains('\\')
-        || name == ".."
-    {
-        ui.set_import_status("Выбранный файл не удалось прочитать.".into());
-        return;
+    // Legacy marker was a single sanitized basename. Preserve any pending selection
+    // left by 0.7.1. New markers carry the Unicode display name separately.
+    let (basename, name) = match serde_json::from_str::<Receipt>(&s) {
+        Ok(r) => (r.file, r.name),
+        Err(_) if !s.trim_start().starts_with('{') => (s.trim().into(), s.trim().into()),
+        _ => { ui.set_import_status("Не удалось прочитать описание выбранного файла.".into()); return; }
+    };
+    if basename.is_empty() || basename.len() > 200 || basename == "." || basename == ".."
+        || basename == "import-ready" || !basename.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
+        ui.set_import_status("Выбранный файл не удалось прочитать.".into()); return;
     }
-    let path = dir.join(&name);
-    if !path.is_file() {
-        ui.set_import_status("Выбранный файл не удалось прочитать.".into());
-        return;
-    }
+    let path = dir.join(basename);
+    let Ok(file) = std::fs::File::open(&path) else {
+        ui.set_import_status("Выбранный файл не удалось прочитать.".into()); return;
+    };
+    // This is the picker's temporary private copy, not the user's source. The open
+    // descriptor remains valid in the worker after unlink on Android/Linux.
+    let _ = std::fs::remove_file(path);
     ui.set_screen(2);
     ui.set_import_status(format!("Импортирую «{name}»…").into());
     #[cfg(target_os = "android")]
     if name.to_ascii_lowercase().ends_with(".pdf") {
-        // PDF из пикера — тем же системным PdfRenderer, что и «Открыть с помощью».
         if let Some(app) = core.android_app.clone() {
-            match import_android::document_from_file(&app, name.clone(), &path) {
-                Ok(doc) => {
-                    start_import(
-                        core.tx.clone(),
-                        Box::new(move |root| doc.import(root).map(ImportInput::Book)),
-                    );
-                    return;
-                }
-                Err(e) => {
-                    ui.set_import_status(e.into());
-                    return;
-                }
+            match import_android::document_from_file(&app, name, file) {
+                Ok(doc) => start_import(core.tx.clone(), Box::new(move |root| doc.import(root).map(ImportInput::Book))),
+                Err(e) => ui.set_import_status(e.into()),
             }
+        } else {
+            ui.set_import_status("Android PDF Reader недоступен.".into());
         }
+        return;
     }
-    start_import(core.tx.clone(), path_import(path));
+    start_import(core.tx.clone(), named_file_import(name, file));
 }
 
 fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>>, slint::Timer) {
     let ui = AppWindow::new().expect("create window");
+    // Build-time defaults contain public connection values only. Returning users
+    // restore their existing account configuration from the private session store.
+    ui.set_cloud_origin(option_env!("SCROLL_CLOUD_ORIGIN").unwrap_or("").into());
+    ui.set_cloud_key(option_env!("SCROLL_CLOUD_PUBLISHABLE_KEY").unwrap_or("").into());
     ui.set_bg_image(halftone_bg(false));
     ui.set_bg_image_light(halftone_bg(true));
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
@@ -2677,6 +2800,8 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         detail_chapters: Vec::new(),
         detail_teams: Vec::new(),
         picker_pending: false,
+        pending_home_resume: None,
+        detail_local_only: false,
         detail_gen: 0,
         detail_from: 0,
         reader: None,
@@ -2697,7 +2822,8 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         genre_idx: 0,
         status_idx: 0,
         sort_idx: 0,
-        last_volume: None,
+        #[cfg(target_os = "android")]
+        volume_armed: false,
         pending_wifi: Vec::new(),
         last_net_check: None,
         source_status_busy: false,
@@ -2747,28 +2873,20 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                 if ui.get_reader_loading() != reader_loading {
                     ui.set_reader_loading(reader_loading);
                 }
-                // Кнопки громкости в читалке: изменение громкости = листание,
-                // громкость сразу возвращается на прежний уровень.
+                // Capture actual keys only on a foreground reader; do not touch the system volume.
                 #[cfg(target_os = "android")]
-                if ui.get_screen() == 5 && core.state.volume_keys && !core.background {
-                    if let Some(app) = core.android_app.clone() {
-                        if let Some(volume) = import_android::stream_volume(&app, None) {
-                            match core.last_volume {
-                                None => core.last_volume = Some(volume),
-                                Some(base) if volume != base => {
-                                    let _ = import_android::stream_volume(&app, Some(base));
-                                    if volume < base {
-                                        ui.invoke_reader_next_page();
-                                    } else {
-                                        ui.invoke_reader_prev_page();
-                                    }
-                                }
+                {
+                    let enabled = ui.get_screen() == 5 && core.state.volume_keys && !core.background;
+                    if enabled || core.volume_armed {
+                        core.volume_armed = enabled;
+                        if let Some(app) = core.android_app.clone() {
+                            match import_android::take_reader_turn(&app, enabled) {
+                                Some(1) => reader_next_page(&mut core, &ui),
+                                Some(-1) => reader_prev_page(&mut core, &ui),
                                 _ => {}
                             }
                         }
                     }
-                } else {
-                    core.last_volume = None;
                 }
                 tick_reader(&mut core, &ui, std::time::Instant::now());
                 if core.background {
@@ -2795,7 +2913,7 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                         run_download_queue(&mut core, &ui);
                     }
                 }
-                if core.picker_pending {
+                if std::mem::take(&mut core.picker_pending) {
                     check_picked_file(&mut core, &ui);
                 }
                 hydrate_pages(&mut core, &ui);
@@ -3319,10 +3437,23 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
     });
 
     callback!(on_hero_click, |core, ui| {
-        if let Some(manga) = core.hero_manga.clone() {
-            open_detail(&mut core, ui, manga, 0);
+        let progress = core.hero_manga.as_ref()
+            .and_then(|m| core.state.progress.get(&m.id)).cloned();
+        if let Some(p) = progress {
+            let cached = core.state.imports.contains_key(&p.chapter_id)
+                || core.state.downloads.contains_key(&p.chapter_id);
+            open_detail_with_mode(&mut core, ui, p.manga, 0, cached);
+            core.pending_home_resume = Some((core.detail_gen, p.chapter_id, p.page));
+            if core.detail_local_only {
+                finish_home_resume(&mut core, ui);
+            }
         } else {
-            ui.invoke_quick_svinarnik();
+            // Call the underlying action, not another callback while Core is borrowed.
+            ui.set_screen(1);
+            if !core.catalog_started {
+                core.catalog_started = true;
+                load_catalog(&mut core, ui, false);
+            }
         }
     });
 
@@ -3358,6 +3489,7 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
     });
 
     callback!(on_detail_back, |core, ui| {
+        core.pending_home_resume = None;
         let from = core.detail_from;
         ui.set_screen(from);
         if from == 0 || from == 3 {
@@ -3497,81 +3629,10 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
             );
         }
     });
-    callback!(on_reader_next_page, |core, ui| {
-        if ui.get_reader_mode() == 1 {
-            let visible = ui.get_reader_visible_h().max(1.0);
-            let bottom = (ui.get_reader_viewport_h() - visible).max(0.0);
-            let y = -ui.get_reader_scroll_y();
-            if y >= bottom - 30.0 && bottom > 0.0 {
-                if core.state.auto_next {
-                    reader_next_chapter(&mut core, ui, true);
-                }
-            } else {
-                ui.set_reader_scroll_y(-(y + visible * 0.85).min(bottom));
-            }
-            return;
-        }
-        let page = ui.get_reader_page();
-        let count = ui.get_reader_pages_count();
-        if page + 1 < count {
-            ui.set_reader_page(page + 1);
-            reader_save_progress(&mut core, ui);
-        } else {
-            let done = core.reader.as_ref().map(|r| r.pages_done).unwrap_or(false);
-            if !done {
-                ui.set_reader_status("Загружаю страницы…".into());
-            } else if !core.reader.as_ref().is_some_and(|r| r.all_pages_valid) {
-                ui.set_reader_status(
-                    "Глава загружена не полностью. Метка прочтения не изменена.".into(),
-                );
-            } else if core.state.auto_next {
-                reader_next_chapter(&mut core, ui, true);
-            } else {
-                let current_id = core
-                    .reader
-                    .as_ref()
-                    .and_then(|r| r.chapters.get(r.idx))
-                    .map(|ch| ch.id.clone());
-                if let Some(id) =
-                    current_id.filter(|_| !core.state.incognito && !core.session.is_private())
-                {
-                    if core.state.read_chapters.insert(id.clone()) {
-                        let core = &mut *core;
-                        core.session.completed(
-                            &mut core.state.journal,
-                            &id,
-                            store::now_ms(),
-                            false,
-                        );
-                    }
-                    core.state.save();
-                }
-                ui.set_reader_status("Глава прочитана. Следующая — кнопкой «Глава →».".into());
-                ui.set_reader_chrome(true);
-            }
-        }
+    callback!(on_reader_next_page, |core, ui| { reader_next_page(&mut core, ui);
     });
 
-    callback!(on_reader_prev_page, |core, ui| {
-        if ui.get_reader_mode() == 1 {
-            let visible = ui.get_reader_visible_h().max(1.0);
-            let y = -ui.get_reader_scroll_y();
-            ui.set_reader_scroll_y(-(y - visible * 0.85).max(0.0));
-            return;
-        }
-        let page = ui.get_reader_page();
-        if page > 0 {
-            ui.set_reader_page(page - 1);
-            reader_save_progress(&mut core, ui);
-        } else if let Some(r) = &core.reader {
-            if r.idx > 0 {
-                let manga = r.manga.clone();
-                let chapters = r.chapters.clone();
-                let idx = r.idx;
-                // Предыдущая глава — с её конца, как листание назад в книге.
-                open_reader(&mut core, ui, manga, chapters, idx - 1, i32::MAX / 2);
-            }
-        }
+    callback!(on_reader_prev_page, |core, ui| { reader_prev_page(&mut core, ui);
     });
 
     callback!(on_reader_toggle_mode, |core, ui| {
@@ -3908,7 +3969,7 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                     };
                     match result {
                         Ok(()) => {
-                            core.picker_pending = true;
+                            // PickerActivity publishes before finishing. Resume consumes its result once.
                             ui.set_import_status("Выбери файл CBZ, ZIP, PDF или картинку…".into());
                         }
                         Err(e) => ui.set_import_status(e.into()),
@@ -3968,6 +4029,7 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
         ui.set_import_status("Импортирую файл…".into());
         start_import(core.borrow().tx.clone(), job);
     } else {
+        #[cfg(not(target_os = "android"))]
         check_picked_file(&mut core.borrow_mut(), &ui);
     }
     (ui, core, timer)
@@ -3989,7 +4051,7 @@ pub fn run() {
 /// Skia внутри Slint 1.19 собрана более новым libc++, чем в NDK r27, и
 /// тянет символ std::__ndk1::__hash_memory, которого нет ни в системе,
 /// ни в libc++_shared из NDK: приложение падает с UnsatisfiedLinkError
-/// ещё до android_main (проверено на «Штабе» v1.0 на телефоне Максима).
+/// ещё до android_main (эта зависимость нужна загрузчику Android).
 /// Даём свой детерминированный хэш под тем же именем — для unordered_map
 /// внутри Skia важна только согласованность в процессе.
 #[cfg(target_os = "android")]
@@ -4062,6 +4124,7 @@ fn android_main(app: slint::android::AndroidApp) {
                 core.background = true;
             }
             PollEvent::Main(MainEvent::Resume { .. }) => {
+                core.picker_pending = true; // also handles a late receipt after process recreation
                 core.background = false;
                 core.last_tick = std::time::Instant::now();
             }
@@ -4069,8 +4132,12 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     })
     .expect("slint android init");
+    let inspect_receipt = job.is_none();
     let (ui, core, _timer) = prepare_ui(job);
     core.borrow_mut().android_app = Some(app_for_export);
+    if inspect_receipt {
+        check_picked_file(&mut core.borrow_mut(), &ui);
+    }
     // Виджет «Продолжить» получает актуальный тайтл уже при запуске.
     refresh_home(&mut core.borrow_mut(), &ui);
     *handles.borrow_mut() = Some((ui.as_weak(), Rc::downgrade(&core)));
