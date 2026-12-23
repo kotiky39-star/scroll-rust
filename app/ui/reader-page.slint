@@ -2,6 +2,9 @@
 // it remains upright and accessible even while the actual page is enlarged.
 export component ReaderPage inherits Rectangle {
     in property <image> page-image;
+    // Multi-tile scans use the whole scan for fit/zoom, not the first texture.
+    in property <float> group-ratio: 0;
+    private property <float> aspect: group-ratio > 0 ? group-ratio : page-image.height / Math.max(1,page-image.width);
     in property <int> page-index;
     in property <string> page-key;
     in property <int> reset-token;
@@ -9,11 +12,15 @@ export component ReaderPage inherits Rectangle {
     out property <float> zoom: 1;
     out property <length> pan-x: Math.max(-root.max-x, Math.min(root.max-x, root.raw-x));
     out property <length> pan-y: Math.max(-root.max-y, Math.min(root.max-y, root.raw-y));
+    out property <length> sheet-width: root.fit-w * root.zoom;
+    out property <length> sheet-height: root.fit-h * root.zoom;
+    out property <length> sheet-x: (root.width - sheet-width) / 2 + root.pan-x;
+    out property <length> sheet-y: (root.height - sheet-height) / 2 + root.pan-y;
     callback zoom-changed(float);
     callback next-page(); callback previous-page(); callback toggle-chrome();
     private property <bool> ready: page-image.width > 0 && page-image.height > 0;
-    private property <length> fit-w: Math.min(root.width, root.height * page-image.width / Math.max(1, page-image.height));
-    private property <length> fit-h: Math.min(root.height, root.width * page-image.height / Math.max(1, page-image.width));
+    private property <length> fit-w: Math.min(root.width, root.height / Math.max(0.00001, root.aspect));
+    private property <length> fit-h: Math.min(root.height, root.width * root.aspect);
     private property <length> max-x: Math.max(0px, (fit-w * zoom - root.width) / 2);
     private property <length> max-y: Math.max(0px, (fit-h * zoom - root.height) / 2);
     private property <length> raw-x; private property <length> raw-y;
@@ -72,12 +79,12 @@ export component ReaderPage inherits Rectangle {
         triggered => { self.stop(); if root.pending-tap { root.pending-tap = false; root.single(root.tap-x); } } }
     hold-timer := Timer { interval: 600ms; running: false;
         triggered => { self.stop(); root.long-press = true; } }
-    Image {
-        x: (parent.width - self.width) / 2 + root.pan-x;
-        y: (parent.height - self.height) / 2 + root.pan-y;
-        width: root.fit-w * root.zoom; height: root.fit-h * root.zoom;
-        source: root.page-image; image-fit: contain;
+    if root.group-ratio <= 0: Image {
+        x:root.sheet-x; y:root.sheet-y;
+        width:root.sheet-width; height:root.sheet-height;
+        source:root.page-image; image-fit:contain;
     }
+    @children
     ScaleRotateGestureHandler {
         enabled: root.ready;
         width: 100%; height: 100%;

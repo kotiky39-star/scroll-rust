@@ -47,8 +47,9 @@ export struct ChapterItem {
 }
 
 export struct PageItem {
-    img: image,
-    ratio: float,
+    img: image, ratio: float,
+    // Source-page coordinates, independent of GPU texture allocation boundaries.
+    first-tile: int, tile-count: int, ordinal: int, page-ratio: float, prefix-ratio: float,
 }
 
 export struct WeekBar {
@@ -695,12 +696,23 @@ export component AppWindow inherits Window {
     in property <float> reader-progress: 0;
     in-out property <int> reader-mode: 0; // 0 постранично 1 лента
     in-out property <int> reader-page: 0;
-    in property <int> reader-pages-count: 0;
+    in property <int> reader-pages-count: 0; // texture tiles, retained for legacy bookmark positions
+    in property <int> reader-original-pages: 0;
+    private property <PageItem> shown-tile: root.pages[root.reader-page];
+    out property <int> reader-ordinal: root.shown-tile.ordinal;
     in-out property <bool> reader-chrome: true;
     in-out property <length> reader-scroll-y: 0px;
-    in-out property <length> reader-viewport-h: 0px;
-    in-out property <length> reader-visible-h: 0px;
+    // Reader fills the layout with zero padding; its overlays do not change the viewport.
+    out property <length> reader-visible-h: self.height;
     out property <length> reader-strip-width: self.width;
+    in-out property <float> reader-total-ratio: 0;
+    private property <length> strip-control: 52px;
+    private property <length> strip-padding: 20px;
+    private property <length> strip-gap: 10px;
+    private property <length> strip-footer: 2 * strip-padding + strip-gap + 2 * strip-control;
+    out property <length> reader-viewport-h: reader-strip-width * reader-total-ratio + (reader-pages-count > 0 ? strip-footer : 0px);
+    in-out property <int> reader-snap-id: 0;
+    in-out property <length> reader-snap-y: 0px;
 
     in property <string> more-stats;
     in property <bool> auto-next: true;
@@ -786,10 +798,7 @@ export component AppWindow inherits Window {
         }
         next-page => { root.reader-next-page(); }
         previous-page => { root.reader-prev-page(); }
-        scroll-step(forward) => {
-            let distance=max(40px,root.reader-visible-h*0.85);
-            root.reader-scroll-y = max(min(0px,root.reader-visible-h - root.reader-viewport-h),min(0px,root.reader-scroll-y+(forward ? -distance : distance)));
-        }
+        scroll-step(forward) => { if forward { root.reader-next-page(); } else { root.reader-prev-page(); } }
     VerticalLayout {
         padding-left: root.screen == 5 ? 0px : 24px;
         padding-right: root.screen == 5 ? 0px : 24px;
@@ -1546,30 +1555,31 @@ export component AppWindow inherits Window {
             background: #000000;
 
             // Лента вниз
-            if root.reader-mode == 1: ScrollView {
+            if root.reader-mode == 1: strip := Flickable {
                 width: 100%; height: 100%;
-                vertical-scrollbar-policy: always-off;
-                horizontal-scrollbar-policy: always-off;
+                content-width: self.width;
+                content-height: root.reader-viewport-h;
+                private property <int> snap-id: root.reader-snap-id;
+                changed snap-id => { self.scroll-to({x:0px, y:root.reader-snap-y}, ScrollBehavior.instant); }
                 content-y <=> root.reader-scroll-y;
-                content-height <=> root.reader-viewport-h;
-                changed visible-height => {
-                    root.reader-visible-h = self.visible-height;
-                }
                 VerticalLayout {
+                    width: strip.width; height: strip.content-height;
                     spacing: 0px;
                     for page in root.pages: Image {
                         source: page.img;
-                        width: 100%;
-                        height: self.width * page.ratio;
+                        width: strip.width;
+                        height: strip.width * page.ratio;
                         image-fit: fill;
                     }
                     if root.reader-pages-count > 0: VerticalLayout {
-                        padding: 20px; spacing: 10px;
+                        height: root.strip-footer; padding: root.strip-padding; spacing: root.strip-gap;
                         Btn {
+                            height: root.strip-control;
                             label: "Следующая глава"; primary: true;
                             clicked => { root.reader-next-chapter(); }
                         }
                         Btn {
+                            height: root.strip-control;
                             label: "К списку глав";
                             clicked => { root.reader-back(); }
                         }
@@ -1578,10 +1588,17 @@ export component AppWindow inherits Window {
             }
 
             // Постранично: касания, свайп, двойной тап и щипок; слои управления не увеличиваются.
-            if root.reader-mode == 0: ReaderPage {
+            if root.reader-mode == 0: page-canvas := ReaderPage {
                 width:100%;height:100%;
                 page-image: root.reader-pages-count>0 ? root.pages[root.reader-page].img : root.empty-page-image;
-                page-index:root.reader-page;
+                page-index:root.reader-ordinal;
+                group-ratio: root.shown-tile.tile-count > 1 ? root.shown-tile.page-ratio : 0;
+                for offset in (root.shown-tile.tile-count > 1 ? root.shown-tile.tile-count : 0): Image {
+                    private property <PageItem> tile: root.pages[root.shown-tile.first-tile + offset];
+                    x: page-canvas.sheet-x; y: page-canvas.sheet-y + page-canvas.sheet-width * tile.prefix-ratio;
+                    width: page-canvas.sheet-width; height: page-canvas.sheet-width * tile.ratio;
+                    source: tile.img; image-fit: fill;
+                }
                 page-key:root.reader-page-key;
                 reset-token:root.reader-zoom-reset;
                 right-to-left:root.right-to-left;
@@ -1620,8 +1637,8 @@ export component AppWindow inherits Window {
                 border-radius: 15px; background: #000000c7;
                 page-pill-text := Text {
                     text: root.reader-mode == 0
-                        ? "страница " + (root.reader-page + 1) + " из " + root.reader-pages-count
-                        : "лента · " + root.reader-pages-count + " стр.";
+                        ? "страница " + (root.reader-ordinal + 1) + " из " + root.reader-original-pages
+                        : "лента · " + root.reader-original-pages + " стр.";
                     color: #ffffff; font-size: 12px;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
@@ -1629,7 +1646,7 @@ export component AppWindow inherits Window {
 
             if root.reader-chrome && !root.reader-tools && root.reader-mode == 0
                 && root.reader-pages-count > 0
-                && root.reader-page + 1 >= root.reader-pages-count: Rectangle {
+                && root.reader-ordinal + 1 >= root.reader-original-pages: Rectangle {
                 x: 24px; y: parent.height - 196px;
                 width: parent.width - 48px; height: 104px;
                 border-radius: 24px; background: InkTheme.card;
@@ -1788,8 +1805,8 @@ export component AppWindow inherits Window {
                     }
                     Text {
                         text: root.reader-mode == 0
-                            ? (root.reader-page + 1) + " / " + root.reader-pages-count
-                            : root.reader-pages-count + " стр.";
+                            ? (root.reader-ordinal + 1) + " / " + root.reader-original-pages
+                            : root.reader-original-pages + " стр.";
                         color: InkTheme.secondary; font-size: 13px;
                         vertical-alignment: center;
                         horizontal-alignment: center;

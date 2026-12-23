@@ -614,6 +614,7 @@ fn design_renders() {
     ui.set_pages(ModelRc::new(VecModel::from(vec![PageItem {
         img: Image::from_rgb8(page_buf),
         ratio: 1.42,
+        ..Default::default()
     }])));
     let dir = std::env::var_os("SCROLL_FRAME_DIR")
         .map(std::path::PathBuf::from)
@@ -671,3 +672,6 @@ fn design_renders() {
 
 #[path = "edition_render_test.rs"]
 mod edition_render_test;
+
+#[path = "paging_frame_test.rs"]
+mod paging_frame_test;

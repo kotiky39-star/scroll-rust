@@ -24,9 +24,9 @@ export component ReaderInput inherits FocusScope {
     key-pressed(ev) => {
         if root.screen != 5 || root.editing || root.tools-open || ev.modifiers.control || ev.modifiers.alt || ev.modifiers.meta || ev.modifiers.shift { return reject; }
         if ev.text == Key.PageDown || (root.strip && ev.text == Key.DownArrow) {
-            if root.strip { root.scroll-step(true); } else if !ev.repeat { root.next-page(); }
+            if !ev.repeat { if root.strip { root.scroll-step(true); } else { root.next-page(); } }
         } else if ev.text == Key.PageUp || (root.strip && ev.text == Key.UpArrow) {
-            if root.strip { root.scroll-step(false); } else if !ev.repeat { root.previous-page(); }
+            if !ev.repeat { if root.strip { root.scroll-step(false); } else { root.previous-page(); } }
         } else if !root.strip && (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) {
             if !ev.repeat {
                 if (ev.text == Key.LeftArrow) == root.rtl { root.next-page(); } else { root.previous-page(); }

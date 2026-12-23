@@ -7,6 +7,8 @@ mod cloud_ui;
 #[cfg(target_os = "android")]
 mod import_android;
 mod legacy_backup;
+mod paging;
+use paging::adjacent_strip_stop;
 mod reading_journal;
 mod store;
 mod update;
@@ -468,15 +470,13 @@ fn image_ratios(bytes: &[u8], max_width: u32, max_chunk_h: u32) -> Vec<f32> {
     if w == 0 || h == 0 || w > 32768 || h > 32768 {
         return Vec::new();
     }
-    let scale = (max_width as f32 / w as f32).min(1.0);
-    let scaled_w = (w as f32 * scale).max(1.0);
-    let scaled_h = (h as f32 * scale).max(1.0);
+    // Match image::DynamicImage::resize's integer dimensions. A fractional
+    // extra pixel at the exact texture limit must not create a nonexistent tile.
+    let sw = w.min(max_width).max(1);
+    let sh = ((h as f64 * sw as f64 / w as f64).round() as u32).max(1);
     let mut out = Vec::new();
-    let mut y = 0.0f32;
-    while y < scaled_h {
-        let chunk_h = (max_chunk_h as f32).min(scaled_h - y);
-        out.push(chunk_h / scaled_w);
-        y += chunk_h;
+    for y in (0..sh).step_by(max_chunk_h.max(1) as usize) {
+        out.push((sh-y).min(max_chunk_h.max(1)) as f32 / sw as f32);
     }
     out
 }
@@ -1248,6 +1248,8 @@ fn open_reader(
         return;
     }
     core.pages_model.set_vec(Vec::new());
+    ui.set_reader_total_ratio(0.0);
+    ui.set_reader_original_pages(0);
     ui.set_reader_title(manga.title.clone().into());
     ui.set_reader_page_key(chapter.id.clone().into());
     ui.set_reader_tools(false);
@@ -1435,7 +1437,9 @@ fn hydrate_pages(core: &mut Core, ui: &AppWindow) {
     }
     let (a, b) = if ui.get_reader_mode() == 0 {
         let i = (ui.get_reader_page().max(0) as usize).min(n - 1);
-        (i, i)
+        // Fit and draw all textures of one source page together.
+        let id = r.logical_pages[i];
+        (r.logical_pages.partition_point(|p| *p < id), r.logical_pages.partition_point(|p| *p <= id) - 1)
     } else {
         let y = -ui.get_reader_scroll_y();
         let w = ui.get_reader_strip_width().max(1.);
@@ -1600,24 +1604,53 @@ fn reader_next_chapter(core: &mut Core, ui: &AppWindow, auto: bool) {
     }
 }
 
+fn strip_turn(core: &mut Core, ui: &AppWindow, forward: bool) {
+    let Some(r) = &mut core.reader else {
+        return;
+    };
+    let (width, h) = (ui.get_reader_strip_width(), ui.get_reader_visible_h());
+    let bottom = (ui.get_reader_viewport_h() - h).max(0.);
+    if h <= 0. || width <= 0. || r.ratios.is_empty() {
+        return;
+    }
+    let y = -ui.get_reader_scroll_y();
+    // A user turn takes priority over an old bookmark restore or automatic movement.
+    r.restore_pending = false;
+    if core.auto_scroll {
+        core.auto_scroll = false;
+        ui.set_auto_scroll(false);
+    }
+    if let Some(target) =
+        adjacent_strip_stop(&r.ratios, &r.logical_pages, width, h, bottom, y, forward)
+    {
+        // Update the logical target synchronously for successive button presses;
+        // the Flickable instant seek also cancels momentum, including horizontal.
+        ui.set_reader_scroll_y(-target);
+        ui.set_reader_snap_y(target);
+        ui.set_reader_snap_id(ui.get_reader_snap_id().wrapping_add(1));
+        return;
+    }
+    if forward && y >= bottom - 0.25 && core.state.auto_next && r.all_pages_valid {
+        reader_next_chapter(core, ui, true);
+    } else if !forward && y <= 0.25 && r.idx > 0 {
+        let (manga, chapters, idx) = (r.manga.clone(), r.chapters.clone(), r.idx);
+        open_reader(core, ui, manga, chapters, idx - 1, i32::MAX / 2);
+    }
+}
+
 fn reader_next_page(core: &mut Core, ui: &AppWindow) {
     if ui.get_reader_mode() == 1 {
-        let visible = ui.get_reader_visible_h().max(1.0);
-        let bottom = (ui.get_reader_viewport_h() - visible).max(0.0);
-        let y = -ui.get_reader_scroll_y();
-        if y >= bottom - 30.0 && bottom > 0.0 {
-            if core.state.auto_next {
-                reader_next_chapter(core, ui, true);
-            }
-        } else {
-            ui.set_reader_scroll_y(-(y + visible * 0.85).min(bottom));
-        }
+        strip_turn(core, ui, true);
         return;
     }
     let page = ui.get_reader_page();
     let count = ui.get_reader_pages_count();
-    if page + 1 < count {
-        ui.set_reader_page(page + 1);
+    let next = core.reader.as_ref().and_then(|r| {
+        let id = *r.logical_pages.get(page.max(0) as usize)?;
+        Some(r.logical_pages.partition_point(|p| *p <= id) as i32)
+    }).unwrap_or(count);
+    if next < count {
+        ui.set_reader_page(next);
         reader_save_progress(core, ui);
     } else {
         let done = core.reader.as_ref().map(|r| r.pages_done).unwrap_or(false);
@@ -1656,14 +1689,16 @@ fn reader_next_page(core: &mut Core, ui: &AppWindow) {
 
 fn reader_prev_page(core: &mut Core, ui: &AppWindow) {
     if ui.get_reader_mode() == 1 {
-        let visible = ui.get_reader_visible_h().max(1.0);
-        let y = -ui.get_reader_scroll_y();
-        ui.set_reader_scroll_y(-(y - visible * 0.85).max(0.0));
+        strip_turn(core, ui, false);
         return;
     }
     let page = ui.get_reader_page();
-    if page > 0 {
-        ui.set_reader_page(page - 1);
+    let previous = core.reader.as_ref().and_then(|r| {
+        let id = *r.logical_pages.get(page.max(0) as usize)?;
+        (id > 0).then(|| r.logical_pages.partition_point(|p| *p < id - 1) as i32)
+    });
+    if let Some(previous) = previous {
+        ui.set_reader_page(previous);
         reader_save_progress(core, ui);
     } else if let Some(r) = &core.reader {
         if r.idx > 0 {
@@ -1676,6 +1711,31 @@ fn reader_prev_page(core: &mut Core, ui: &AppWindow) {
     }
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn volume_capture_enabled(core: &Core, ui: &AppWindow) -> bool {
+    ui.get_screen() == 5 && !core.background && core.state.volume_keys && !ui.get_reader_tools()
+}
+#[cfg(any(test, target_os = "android"))]
+fn drain_volume_keys(core: &mut Core, ui: &AppWindow, mut poll: impl FnMut(bool) -> Option<i32>) {
+    if !volume_capture_enabled(core, ui) {
+        poll(false);
+        return;
+    }
+    for _ in 0..16 {
+        // queue capacity; avoid one extra 120ms of lag for each rapid tap
+        let gen = core.reader_generation;
+        match poll(true) {
+            Some(1) => reader_next_page(core, ui),
+            Some(-1) => reader_prev_page(core, ui),
+            _ => break,
+        }
+        // Do not drain input into a chapter that has not been opened yet.
+        if core.reader_generation != gen {
+            break;
+        }
+    }
+}
+
 fn close_reader(core: &mut Core, ui: &AppWindow) {
     reader_save_progress(core, ui);
     core.session.suspend();
@@ -1684,6 +1744,11 @@ fn close_reader(core: &mut Core, ui: &AppWindow) {
     }
     if let Some(r) = core.reader.take() {
         r.cancel.store(true, Ordering::Release);
+    }
+    #[cfg(target_os = "android")]
+    if let Some(app) = core.android_app.as_ref() {
+        let _ = import_android::take_reader_turn(app, false);
+        core.volume_armed = false;
     }
     core.auto_scroll = false;
     core.sleep_until = None;
@@ -2259,16 +2324,23 @@ fn apply_msg(core: &mut Core, ui: &AppWindow, msg: Msg) {
             }
             let first = r.ratios.is_empty();
             let first_ratio = ratios.first().copied().unwrap_or(0.);
+            let page_ratio: f32 = ratios.iter().sum();
+            let first_tile = r.ratios.len() as i32;
+            let tile_count = ratios.len() as i32;
+            let mut prefix_ratio = 0.0;
+            ui.set_reader_total_ratio(ui.get_reader_total_ratio() + page_ratio);
             for (i, ratio) in ratios.into_iter().enumerate() {
                 r.sources.push((source.clone(), i));
                 r.logical_pages.push(r.source_count);
                 r.ratios.push(ratio);
                 core.pages_model.push(PageItem {
-                    img: Image::default(),
-                    ratio,
+                    img: Image::default(), ratio, first_tile, tile_count,
+                    ordinal: r.source_count, page_ratio, prefix_ratio,
                 });
+                prefix_ratio += ratio;
             }
             r.source_count += 1;
+            ui.set_reader_original_pages(r.source_count);
             ui.set_reader_pages_count(r.ratios.len() as i32);
             if first {
                 if !r.auto_checked && !r.user_toggled_mode && first_ratio > 2.2 {
@@ -2876,15 +2948,13 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                 // Capture actual keys only on a foreground reader; do not touch the system volume.
                 #[cfg(target_os = "android")]
                 {
-                    let enabled = ui.get_screen() == 5 && core.state.volume_keys && !core.background;
+                    let enabled = volume_capture_enabled(&core, &ui);
                     if enabled || core.volume_armed {
                         core.volume_armed = enabled;
                         if let Some(app) = core.android_app.clone() {
-                            match import_android::take_reader_turn(&app, enabled) {
-                                Some(1) => reader_next_page(&mut core, &ui),
-                                Some(-1) => reader_prev_page(&mut core, &ui),
-                                _ => {}
-                            }
+                            drain_volume_keys(&mut core, &ui, |on| {
+                                import_android::take_reader_turn(&app, on)
+                            });
                         }
                     }
                 }
@@ -2940,8 +3010,8 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
                 }
                 if ui.get_screen() == 5 {
                     let progress = if ui.get_reader_mode() == 0 {
-                        let count = ui.get_reader_pages_count().max(1);
-                        ((ui.get_reader_page() + 1) as f32 / count as f32).clamp(0.0, 1.0)
+                        let count = ui.get_reader_original_pages().max(1);
+                        ((ui.get_reader_ordinal() + 1) as f32 / count as f32).clamp(0.0, 1.0)
                     } else {
                         let span = (ui.get_reader_viewport_h() - ui.get_reader_visible_h()).max(1.0);
                         (-ui.get_reader_scroll_y() / span).clamp(0.0, 1.0)
@@ -4004,10 +4074,11 @@ fn prepare_ui(initial_import: Option<ImportJob>) -> (AppWindow, Rc<RefCell<Core>
     callback!(on_reader_jump, |core, ui, fraction| {
         let fraction = fraction.clamp(0.0, 1.0);
         if ui.get_reader_mode() == 0 {
-            let count = ui.get_reader_pages_count();
-            if count > 0 {
-                let page = (fraction * (count - 1) as f32).round() as i32;
-                ui.set_reader_page(page.clamp(0, count - 1));
+            let count = ui.get_reader_original_pages();
+            if let Some(r) = core.reader.as_ref().filter(|_| count > 0) {
+                let ordinal = (fraction * (count - 1) as f32).round() as i32;
+                let tile = r.logical_pages.partition_point(|p| *p < ordinal) as i32;
+                ui.set_reader_page(tile);
                 reader_save_progress(&mut core, ui);
                 hydrate_pages(&mut core, ui);
             }
